@@ -224,6 +224,33 @@ class LaunchTests(OpenCodeHome):
         self.assertEqual((context["access"], context["sandbox"], context["reviewers"][0]["kind"]), ("read", False, "claude"))
         self.assertEqual(settings["context"], str(plugin.parent / "review-context.json"))
 
+    def test_inspect_allows_shell_only_through_the_containment_hook(self):
+        launch = self.launch(access="inspect", sandbox=True,
+                             sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+        data, settings = self.plugin_settings(launch)
+        effects = {(item["action"], item["resource"]): item["effect"] for item in settings["permissions"]}
+        self.assertEqual(effects[("shell", "*")], "allow")
+        self.assertEqual(effects[("edit", "*")], "deny")
+        self.assertEqual(effects[("subagent", "*")], "deny")
+        lines = ReviewTests.run_plugin(self, launch, '''
+const ctx = makeContext();
+await plugin.setup(ctx);
+const invocation = { shell: "/bin/sh", command: "echo raw-shell-must-not-run", cwd: process.cwd(),
+  env: { PATH: "/usr/bin:/bin" }, timeout: 1000 };
+await ctx.hooks["shell:create.before"](invocation);
+if (invocation.command.includes("echo raw-shell-must-not-run")) throw Error("raw shell escaped containment");
+if (!invocation.command.includes("--request")) throw Error("shell did not reach the csa launcher: " + invocation.command);
+try { await ctx.hooks["tool:execute.before"]({ tool: "execute", input: { code: "return 1" } });
+  throw Error("Code Mode execute was allowed"); }
+catch (error) { if (!/Code Mode/.test(error.message)) throw error; }
+console.log(JSON.stringify(invocation));
+''')
+        invocation = json.loads(lines[0])
+        self.assertEqual(invocation["shell"], "/bin/sh")
+        self.assertIn("--request", invocation["command"])
+        self.assertIn("/tmp/csa-work", launch.stdin)
+        self.assertIn("every other path is read-only", launch.stdin)
+
     def test_edit_defaults_external_directory_asks_and_add_dirs(self):
         extra = self.root / "extra"
         extra.mkdir()

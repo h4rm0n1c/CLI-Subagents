@@ -26,7 +26,7 @@ from cli_subagents.agy_review import write_context
 from cli_subagents.config import Account, RuntimeConfig, home, jobs_dir, state_dir
 from cli_subagents.fsutil import find_program, locate_program, make_private_dir, no_window_kwargs, python_executable, write_text
 from cli_subagents.runtimes.base import (
-    AUTH, ERROR, PARENT_SERVER, STATUS_NOTE, SUCCESS, USAGE_LIMIT, WORKER_TOOLS_NOTE,
+    AUTH, ERROR, INSPECT_SCRATCH_NOTE, PARENT_SERVER, STATUS_NOTE, SUCCESS, USAGE_LIMIT, WORKER_TOOLS_NOTE,
     AttemptResult, JobSpec, Launch, apply_proxy_env, cached_probe, clean_environment, effective_proxy,
     env_fingerprint, parent_server, thinks_aloud,
 )
@@ -747,6 +747,8 @@ class OpenCodeRuntime:
             rules += [rule("external_directory", "allow", Path(folder).resolve().as_posix() + "/*")]
         if spec.access == "read":
             rules += [rule(action, "deny") for action in ("edit", "shell", "subagent")]
+        elif spec.access == "inspect":
+            rules += [rule("shell", "allow"), rule("edit", "deny"), rule("subagent", "deny")]
         return rules
 
     def _plugin(self, config: RuntimeConfig, spec: JobSpec, model: str | None, variant: str | None,
@@ -962,7 +964,7 @@ class OpenCodeRuntime:
         gate_note = (SANDBOX_GATE_NOTE if spec.sandbox else GATE_NOTE) if spec.access in ("read", "edit", "inspect") else ""
         # RT-35: gate on the model the plugin will select, not only the explicit one.
         note = WORKER_NOTE + (STATUS_NOTE if thinks_aloud(effective_model(config, model, generated)) else "") \
-            + WORKER_TOOLS_NOTE + gate_note + "]\n\n"
+            + (INSPECT_SCRATCH_NOTE if spec.access == "inspect" else "") + WORKER_TOOLS_NOTE + gate_note + "]\n\n"
         # OpenCode keeps its normal state and logins. Only shell invocations are wrapped.
         return Launch(argv=argv, env=env, stdin=note + prompt, session_id=spec.resume_session, warnings=warnings)
 
