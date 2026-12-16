@@ -99,8 +99,13 @@ namespace. If neither can configure the namespace, the command is denied.
 `proxy` is rejected. DNS uses the configured resolver through the user-mode
 network helper. Before a workload starts, csa installs blackhole routes for
 private, local, link-local, multicast, reserved and host-interface addresses.
-The only default route exception for DNS is pasta's dedicated virtual address
-`198.18.0.1`; pasta intercepts DNS queries there and forwards them to the real
+Before adding those blackholes, csa deletes every non-default connected route
+installed by pasta or slirp and restores the default through its gateway with
+an onlink route. This prevents a copied LAN prefix (including pasta's host
+subnet or slirp's 10.0.2.0/24) from outranking the blackholes. The only route
+exceptions are DNS and explicitly configured CIDRs. DNS uses pasta's dedicated
+virtual address in the reserved `198.18.0.0/15` range; pasta intercepts DNS
+queries there and forwards them to the real
 upstream using `--dns-host`. The host resolver itself is never routable from
 the workload. Slirp4netns uses its built-in DNS address `10.0.2.3`; its host
 alias `10.0.2.2` remains blackholed. These virtual DNS routes preserve

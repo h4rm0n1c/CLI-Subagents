@@ -94,16 +94,21 @@ def _route_namespace(nsenter: str | None, target_pid: int | None):
         os.close(owner_fd)
 
 
-def _gateways(ip: str, prefix: list[str], runner=subprocess.run, *, pass_fds: tuple[int, ...] = ()) -> dict[int, str]:
-    result: dict[int, str] = {}
+def _default_routes(ip: str, prefix: list[str], runner=subprocess.run, *,
+                    pass_fds: tuple[int, ...] = ()) -> dict[int, dict[str, str]]:
+    result: dict[int, dict[str, str]] = {}
     for family in (4, 6):
         try:
             proc = runner([*prefix, ip, f"-j", f"-{family}", "route", "show", "default"], check=True,
                           capture_output=True, text=True, timeout=5, pass_fds=pass_fds)
             routes = json.loads(proc.stdout)
-            gateway = next((route.get("gateway") for route in routes if route.get("gateway")), None)
-            if gateway:
-                result[family] = str(ipaddress.ip_address(gateway))
+            default = next((route for route in routes if route.get("gateway")), None)
+            if default:
+                gateway = str(ipaddress.ip_address(default["gateway"]))
+                device = default.get("dev")
+                if not isinstance(device, str) or not device:
+                    raise PolicyError(f"inspect namespace IPv{family} default route has no interface")
+                result[family] = {"gateway": gateway, "dev": device}
         except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
             raise PolicyError(f"inspect could not determine namespace IPv{family} gateway: {exc}") from exc
     return result
@@ -114,30 +119,46 @@ def install_routes(ip: str, *, dns: list[str], host_ips: list[str], allow_networ
                    runner=subprocess.run) -> None:
     """Blackhole local/special destinations, then add DNS and explicit CIDR exceptions."""
     with _route_namespace(nsenter, target_pid) as (prefix, pass_fds):
-        gateways = _gateways(ip, prefix, runner, pass_fds=pass_fds)
+        defaults = _default_routes(ip, prefix, runner, pass_fds=pass_fds)
 
         def route(family: int, *args: str) -> None:
             try:
-                runner([*prefix, ip, f"-{family}", "route", "replace", *args], check=True,
+                runner([*prefix, ip, f"-{family}", "route", *args], check=True,
                        capture_output=True, text=True, timeout=5, pass_fds=pass_fds)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise PolicyError(f"inspect could not install IPv{family} isolation route: {exc}") from exc
+
+        # User-mode networking may copy a host LAN prefix into the namespace.
+        # Those connected routes are more specific than our RFC1918 blackholes,
+        # so remove them and retain only an explicit onlink default route.
+        for family, default in defaults.items():
+            try:
+                proc = runner([*prefix, ip, f"-{family}", "-j", "route", "show", "table", "main"],
+                              check=True, capture_output=True, text=True, timeout=5, pass_fds=pass_fds)
+                routes = json.loads(proc.stdout)
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+                raise PolicyError(f"inspect could not enumerate IPv{family} connected routes: {exc}") from exc
+            for row in routes:
+                destination, device = row.get("dst"), row.get("dev")
+                if destination and destination != "default" and row.get("scope") == "link" and device:
+                    route(family, "del", str(destination), "dev", str(device))
+            route(family, "replace", "default", "via", default["gateway"], "dev", default["dev"], "onlink")
 
         blocked = [ipaddress.ip_network(item) for item in BLOCKED_CIDRS]
         blocked.extend(ipaddress.ip_network(f"{address}/{32 if ipaddress.ip_address(address).version == 4 else 128}")
                        for address in host_ips)
         for network in blocked:
-            route(network.version, "blackhole", str(network))
+            route(network.version, "replace", "blackhole", str(network))
         exceptions = [ipaddress.ip_address(item) for item in dns]
         exceptions.extend(ipaddress.ip_network(item, strict=False) for item in allow_networks)
         for item in exceptions:
             family = item.version
-            gateway = gateways.get(family)
-            if not gateway:
+            default = defaults.get(family)
+            if not default:
                 raise PolicyError(f"inspect has no IPv{family} namespace gateway for DNS/network exception {item}")
             network = (ipaddress.ip_network(f"{item}/{32 if family == 4 else 128}")
                        if isinstance(item, ipaddress.IPv4Address | ipaddress.IPv6Address) else item)
-            route(family, str(network), "via", gateway)
+            route(family, "replace", str(network), "via", default["gateway"], "dev", default["dev"], "onlink")
 
 
 def host_nameservers() -> list[str]:

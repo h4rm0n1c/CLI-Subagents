@@ -137,8 +137,33 @@ class LiveBwrapTests(unittest.TestCase):
             self.skipTest("host LAN address or IPv4 gateway is unavailable")
         try:
             resolvers = host_nameservers()
-            targets = json.dumps([[host, port] for host in ["127.0.0.1", *host_ips]] +
-                                 [[gateway, 443]] + [[dns, port] for dns in resolvers for port in (80, 53)])
+            connected = json.loads(subprocess.run(["ip", "-j", "-4", "route", "show", "proto", "kernel", "scope", "link"],
+                                                   check=True, capture_output=True, text=True).stdout)
+            gateway_ip = __import__("ipaddress").ip_address(gateway)
+            self.assertTrue(any(gateway_ip in __import__("ipaddress").ip_network(row["dst"], strict=False)
+                                for row in connected if row.get("dst")), "default gateway must be on a connected subnet")
+            gateway_targets = []
+            for family in (4, 6):
+                family_routes = json.loads(subprocess.run(["ip", "-j", f"-{family}", "route", "show", "default"],
+                    check=True, capture_output=True, text=True).stdout)
+                for row in family_routes:
+                    host = row.get("gateway")
+                    if not host:
+                        continue
+                    if family == 6 and ":" in host and not host.startswith("["):
+                        host = f"{host}%{row.get('dev', '')}"
+                    for port in (22, 53, 80, 443):
+                        try:
+                            with socket.create_connection((host, port), timeout=0.4):
+                                gateway_targets.append([host, port])
+                        except OSError:
+                            pass
+                    # Probe every conventional service port even when it is closed on the host;
+                    # any open port is also captured above and exercises a real listener.
+                    gateway_targets.extend([[host, port] for port in (22, 53, 80, 443)])
+            targets = json.dumps([[host, port] for host in ["127.0.0.1", *host_ips]
+                                  for port in (port,)] + gateway_targets +
+                                 [[dns, port] for dns in resolvers for port in (80, 53)])
             probe = ("import json,socket,sys; targets=json.loads(sys.argv[1]); "
                      "dns=next(line.split()[1] for line in open('/etc/resolv.conf') if line.startswith('nameserver ')); "
                      "targets.append([dns,80]); "

@@ -357,15 +357,27 @@ class BwrapBackendTests(unittest.TestCase):
         def run(argv, **kwargs):
             calls.append((argv, kwargs))
             result = type("Result", (), {})()
-            result.stdout = "[]" if "-6" in argv else '[{"gateway":"10.0.2.2"}]'
+            if "default" in argv:
+                result.stdout = ('[{"gateway":"fe80::1","dev":"tap0"}]' if "-6" in argv else
+                                 '[{"gateway":"10.0.2.2","dev":"tap0"}]')
+            elif "table" in argv:
+                result.stdout = ('[{"dst":"fe80::/64","scope":"link","dev":"tap0"}]' if "-6" in argv else
+                                 '[{"dst":"10.0.2.0/24","scope":"link","dev":"tap0"}]')
+            else:
+                result.stdout = "[]"
             return result
         network.install_routes("/usr/sbin/ip", dns=["198.18.0.1"], host_ips=["10.0.2.15"],
                                allow_networks=["192.168.69.8/32"], runner=run)
         route_calls = [argv for argv, kwargs in calls if "route" in argv]
+        self.assertTrue(any("del" in argv and "10.0.2.0/24" in argv for argv in route_calls))
+        self.assertTrue(any("replace" in argv and "default" in argv and "onlink" in argv for argv in route_calls))
+        self.assertTrue(any("-6" in argv and "del" in argv and "fe80::/64" in argv for argv in route_calls))
+        self.assertTrue(any("-6" in argv and "replace" in argv and "default" in argv and "onlink" in argv
+                            for argv in route_calls))
         self.assertTrue(any("blackhole" in argv and "10.0.0.0/8" in argv for argv in route_calls))
         self.assertTrue(any("blackhole" in argv and "10.0.2.15/32" in argv for argv in route_calls))
-        self.assertTrue(any("198.18.0.1/32" in argv and "via" in argv for argv in route_calls))
-        self.assertTrue(any("192.168.69.8/32" in argv and "via" in argv for argv in route_calls))
+        self.assertTrue(any("198.18.0.1/32" in argv and "via" in argv and "onlink" in argv for argv in route_calls))
+        self.assertTrue(any("192.168.69.8/32" in argv and "via" in argv and "onlink" in argv for argv in route_calls))
 
     def test_pasta_dns_address_avoids_host_interface_networks(self):
         from cli_subagents.sandbox.backends import network
@@ -395,7 +407,10 @@ class BwrapBackendTests(unittest.TestCase):
                            "record={'argv':args,'owner_fd_open':os.path.exists(user)}\n"
                            "with open(os.environ['CSA_NSENTER_RECORD'],'a') as f: f.write(json.dumps(record)+'\\n')\n"
                            "command=args[args.index('--')+1:]\n"
-                           "if 'show' in command: print('[]' if '-6' in command else '[{\"gateway\":\"10.0.2.2\"}]')\n",
+                           "if 'show' in command:\n"
+                           " if '-6' in command: print('[]')\n"
+                           " elif 'default' in command: print('[{\"gateway\":\"10.0.2.2\",\"dev\":\"tap0\"}]')\n"
+                           " else: print('[{\"dst\":\"10.0.2.0/24\",\"scope\":\"link\",\"dev\":\"tap0\"}]')\n",
                            encoding="utf-8")
         nsenter.chmod(0o755)
         original_open = os.open
