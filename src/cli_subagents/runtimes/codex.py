@@ -413,7 +413,7 @@ def _parent_overrides(job_id: str) -> list[str]:
 
 def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str | None,
                                slirp4netns: str | None, unshare: str | None,
-                               python: str, helper: Path, uid: int, gid: int,
+                               python: str, helper: Path, scratch: Path, uid: int, gid: int,
                                allow_networks: list[str] | None = None) -> list[str]:
     """Start Codex in a private egress netns before its own command sandbox exists."""
     nameservers = host_nameservers()
@@ -435,9 +435,10 @@ def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str
     os.chmod(resolver, 0o600)
     wrapped = [python, "-I", str(helper), "--resolver", str(resolver), "--host-addresses",
                json.dumps(host_addresses(ip)), "--allow-networks", json.dumps(allow_networks or []),
+               "--scratch", str(scratch),
                "--unshare", unshare, "--uid", str(uid), "--gid", str(gid), "--", *command]
+    wrapped[3:3] = ["--mount-namespace"]
     if pasta:
-        wrapped[3:3] = ["--mount-namespace"]
         network = [pasta, "--foreground", "--config-net", "--no-map-gw", "-t", "none", "-u", "none",
                    "-T", "none", "-U", "none", "--dns-forward", dns_address,
                    "--dns-host", dns_host]
@@ -1030,6 +1031,7 @@ class CodexRuntime:
         resume = bool(spec.resume_session)
         inspect_home = None
         inspect_scratch = None
+        inspect_requests = None
         inspect_network_marker = None
         if spec.access == "inspect":
             if not spec.sandbox_backend or spec.sandbox_backend.get("name") != "bwrap":
@@ -1066,10 +1068,11 @@ class CodexRuntime:
             # `-C` only as an option of `exec` itself, before `resume` (codex-cli 0.172.0,
             # codex-rs/exec/src/lib.rs thread_resume_params_from_config). A continuation can
             # have moved to another folder, so always name the job's folder.
-            argv += ["-C", str(inspect_scratch or spec.cwd), "resume", str(spec.resume_session)]
+            argv += ["-C", "/tmp/csa-work" if spec.access == "inspect" else str(inspect_scratch or spec.cwd),
+                     "resume", str(spec.resume_session)]
         argv += ["--json", "--skip-git-repo-check", *self._auth_args(account), *self._access_args(spec.access, resume)]
         if not resume:
-            argv += ["-C", str(inspect_scratch or spec.cwd)]
+            argv += ["-C", "/tmp/csa-work" if spec.access == "inspect" else str(inspect_scratch or spec.cwd)]
             if spec.access != "inspect":
                 for directory in spec.add_dirs:
                     argv += ["--add-dir", directory]
@@ -1091,7 +1094,7 @@ class CodexRuntime:
                      "--disable", "code_mode", "-c", "features.hooks=true", "-c",
                      "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=" +
                      _toml_value(hook_command) + ",timeout=15,onFailure=\"block\"}]}]",
-                     "-c", f"sandbox_workspace_write.writable_roots={_toml_value([str(inspect_requests)])}"]
+                     "-c", f"sandbox_workspace_write.writable_roots={_toml_value(['/tmp/csa-work', str(inspect_requests)])}"]
         elif spec.access == "edit" and config.network_access:
             # Codex's workspace-write sandbox blocks network by default, on Windows (mxc) even
             # local sockets, so test runners such as VSTest hang. Claude edit jobs have network too.
@@ -1123,7 +1126,7 @@ class CodexRuntime:
                 argv, jobs_dir() / spec.job_id / "codex-resolv.conf",
                 pasta=find_program("pasta"), slirp4netns=find_program("slirp4netns"),
                 unshare=find_program("unshare"), python=str(Path(os.sys.executable).resolve()), helper=helper,
-                uid=os.getuid(), gid=os.getgid(),
+                scratch=inspect_scratch, uid=os.getuid(), gid=os.getgid(),
                 allow_networks=inspect.allow_networks)
             argv = networked
         note = WORKER_NOTE.rstrip("]\n") + (INSPECT_SCRATCH_NOTE if spec.access == "inspect" else "") + \

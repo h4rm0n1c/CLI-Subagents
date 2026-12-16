@@ -382,13 +382,13 @@ class InspectPlumbingTests(unittest.TestCase):
                 "cwd": "/repo"}, "job")
         request.assert_called_once()
         self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["command"], "wrapped")
-        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["cwd"], "/host/scratch/sub")
-        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["workdir"], "/host/scratch/sub")
+        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["cwd"], "/tmp/csa-work/sub")
+        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["workdir"], "/tmp/csa-work/sub")
         with patch("cli_subagents.codex_inspect_hook._host_cwd", return_value="/host/scratch"), \
              patch("cli_subagents.codex_inspect_hook._request", return_value="wrapped"):
             result = codex_inspect_hook.handle({"tool_name": "Bash", "tool_input": {
                 "command": "pwd", "workdir": "/tmp/csa-work"}, "cwd": "/repo"}, "job")
-        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["workdir"], "/host/scratch")
+        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["workdir"], "/tmp/csa-work")
         self.assertEqual(codex_inspect_hook.handle({"tool_name": "Read", "tool_input": {}}, "job")["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_codex_inspect_request_requires_and_preserves_only_its_marker(self):
@@ -506,10 +506,12 @@ class InspectPlumbingTests(unittest.TestCase):
             resolver.write_text("nameserver 198.18.0.1\n", encoding="utf-8")
             events = []
             argv = ["codex_netns.py", "--resolver", str(resolver), "--host-addresses", "[]",
-                    "--allow-networks", "[]", "--unshare", "/usr/bin/unshare", "--uid", "1234",
+                    "--allow-networks", "[]", "--scratch", "/job/scratch",
+                    "--unshare", "/usr/bin/unshare", "--uid", "1234",
                     "--gid", "2345", "--", "/codex", "exec"]
             with patch.object(codex_netns.sys, "argv", argv), \
                  patch.object(codex_netns, "_mount_resolver"), \
+                 patch.object(codex_netns, "_mount_private_scratch"), \
                  patch.object(codex_netns, "require_route_tools", return_value=("/fake/ip", "/fake/nsenter")), \
                  patch.object(codex_netns, "install_routes", side_effect=lambda *a, **kw: events.append("routes")), \
                  patch.object(codex_netns.subprocess, "run",
@@ -521,6 +523,18 @@ class InspectPlumbingTests(unittest.TestCase):
             self.assertEqual(events[1][0], "/usr/bin/unshare")
             self.assertEqual(events[1][1], ["/usr/bin/unshare", "--user", "--map-user=1234",
                                              "--map-group=2345", "--", "/codex", "exec"])
+
+    def test_codex_scratch_mount_uses_private_tmpfs_before_bind(self):
+        from cli_subagents.sandbox.backends import codex_netns
+
+        events = []
+        with patch.object(codex_netns, "_mount", side_effect=lambda *args: events.append(("mount", args))), \
+             patch.object(Path, "mkdir", autospec=True,
+                          side_effect=lambda self, **kwargs: events.append(("mkdir", str(self)))):
+            codex_netns._mount_private_scratch("/job/inspect-scratch")
+        self.assertEqual(events[0], ("mount", (b"tmpfs", b"/tmp", 2 | 4, b"tmpfs", b"mode=1777,size=256m")))
+        self.assertEqual(events[1], ("mkdir", "/tmp/csa-work"))
+        self.assertEqual(events[2], ("mount", (b"/job/inspect-scratch", b"/tmp/csa-work", 4096)))
 
 
 if __name__ == "__main__":

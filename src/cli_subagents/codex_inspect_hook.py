@@ -43,15 +43,24 @@ def handle(payload: dict, job_id: str) -> dict | None:
             return _deny(str(exc)[:500])
         updated = {**tool, "command": wrapped}
         cwd_fields = [key for key in ("cwd", "workdir") if key in tool]
+        codex_cwd = cwd if _is_sandbox_scratch(cwd) else translated_cwd
         for key in cwd_fields:
-            updated[key] = translated_cwd
+            updated[key] = codex_cwd
         if not cwd_fields:
-            updated["cwd"] = translated_cwd
+            updated["cwd"] = codex_cwd
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                        "updatedInput": updated}}
     if isinstance(name, str) and name.startswith("mcp__csa_parent__"):
         return None
     return _deny("only sandboxed Bash commands and the parent channel are enabled")
+
+
+def _is_sandbox_scratch(cwd: str) -> bool:
+    try:
+        Path(cwd).relative_to(Path("/tmp/csa-work"))
+    except ValueError:
+        return False
+    return True
 
 
 def main() -> int:

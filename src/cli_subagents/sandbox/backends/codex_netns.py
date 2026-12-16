@@ -14,16 +14,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from cli_subagents.sandbox.backends.network import install_routes, require_route_tools
 
 
-def _mount_resolver(source: str) -> None:
+def _mount(source: bytes, target: bytes, flags: int, filesystem: bytes | None = None,
+           data: bytes | None = None) -> None:
     libc = ctypes.CDLL(None, use_errno=True)
+    if libc.mount(source, target, filesystem, flags, data) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), os.fsdecode(target))
+
+
+def _mount_resolver(source: str) -> None:
     target = b"/etc/resolv.conf"
-    source_b = os.fsencode(source)
-    if libc.mount(source_b, target, None, 4096, None) != 0:  # MS_BIND
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), "/etc/resolv.conf")
-    if libc.mount(None, target, None, 4096 | 32 | 1, None) != 0:  # bind remount readonly
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), "/etc/resolv.conf")
+    _mount(os.fsencode(source), target, 4096)  # MS_BIND
+    _mount(None, target, 4096 | 32 | 1)  # MS_BIND | MS_REMOUNT | MS_RDONLY
+
+
+def _mount_private_scratch(source: str) -> None:
+    """Create the Codex scratch alias on a private tmpfs, never host /tmp."""
+    _mount(b"tmpfs", b"/tmp", 2 | 4, b"tmpfs", b"mode=1777,size=256m")  # NOSUID | NODEV
+    target = Path("/tmp/csa-work")
+    target.mkdir(mode=0o700)
+    _mount(os.fsencode(source), os.fsencode(target), 4096)  # MS_BIND
 
 
 def main() -> int:
@@ -32,6 +42,7 @@ def main() -> int:
         resolver = args[args.index("--resolver") + 1]
         host_ips = json.loads(args[args.index("--host-addresses") + 1])
         allow_networks = json.loads(args[args.index("--allow-networks") + 1])
+        scratch = args[args.index("--scratch") + 1]
         unshare = args[args.index("--unshare") + 1]
         uid = int(args[args.index("--uid") + 1])
         gid = int(args[args.index("--gid") + 1])
@@ -57,6 +68,7 @@ def main() -> int:
                 error = ctypes.get_errno()
                 raise OSError(error, os.strerror(error), "make mount propagation private")
         _mount_resolver(resolver)
+        _mount_private_scratch(scratch)
         networker = None
         if slirp:
             ready_read, ready_write = os.pipe()
