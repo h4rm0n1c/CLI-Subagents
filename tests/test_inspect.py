@@ -108,6 +108,45 @@ class BwrapBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyError, "overlaps a credential path"):
             backend.prepare(policy, command, [str(self.fake)], self.root / "policy.json")
 
+    def test_custom_agent_git_and_cargo_credentials_are_denied(self):
+        custom_codex = self.root / "custom-codex"
+        custom_claude = self.root / "custom-claude"
+        custom_csa = self.root / "custom-csa"
+        custom_xdg = self.root / "custom-xdg"
+        custom_data = self.root / "custom-data"
+        cargo_home = self.root / "custom-cargo"
+        for path in (custom_codex, custom_claude, custom_csa, custom_xdg, custom_data, cargo_home):
+            path.mkdir()
+        env = {"PATH": "/usr/bin:/bin", "CODEX_HOME": str(custom_codex),
+               "CLAUDE_CONFIG_DIR": str(custom_claude), "CLI_SUBAGENTS_HOME": str(custom_csa),
+               "XDG_CONFIG_HOME": str(custom_xdg), "XDG_DATA_HOME": str(custom_data),
+               "CARGO_HOME": str(cargo_home)}
+        expected = [custom_codex, custom_claude, custom_csa, custom_xdg / "git" / "credentials",
+                    custom_data / "opencode" / "opencode.db", cargo_home / "credentials.toml"]
+        roots = sandbox_policy.inspect_credential_roots(env)
+        for item in expected:
+            self.assertIn(str(item.resolve()), roots)
+        policy = sandbox_policy.inspect_policy(str(self.scratch), [str(self.repo)], env)
+        for item in expected:
+            self.assertIn(str(item.resolve()), policy.denied)
+        with self.assertRaisesRegex(PolicyError, "overlaps a credential path"):
+            sandbox_policy.inspect_policy(str(self.scratch), [str(custom_codex)], env)
+
+    def test_claude_host_file_hook_denies_custom_codex_home(self):
+        custom_codex = self.root / "custom-codex"
+        custom_codex.mkdir()
+        credential = custom_codex / "auth.json"
+        credential.write_text("dummy", encoding="utf-8")
+        with patch.dict(os.environ, {"CODEX_HOME": str(custom_codex)}):
+            self.assertTrue(claude_inspect_hook._secret(str(credential), ""))
+
+    def test_claude_host_file_hook_denies_proc_environment_and_descriptors(self):
+        with patch.dict(os.environ, {"GH_TOKEN": "dummy-host-token"}):
+            for path in ("/proc/self/environ", "/proc/self/cmdline", "/proc/self/fd/0", "/proc/self/mem",
+                         f"/proc/{os.getpid()}/environ", f"/proc/{os.getpid()}/task/{os.getpid()}/fd/1"):
+                with self.subTest(path=path):
+                    self.assertTrue(claude_inspect_hook._secret(path, ""))
+
     def test_shared_codex_network_requires_the_matching_marker(self):
         backend = get_backend("bwrap")
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True,

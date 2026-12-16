@@ -265,6 +265,19 @@ console.log(JSON.stringify(invocation));
         with self.assertRaisesRegex(RuntimeError, "inspect requires an enabled command sandbox backend"):
             self.runtime._plugin(self.config, self.spec(access="inspect", sandbox=False), None, None, [])
 
+    def test_inspect_host_file_rules_include_custom_credential_roots(self):
+        custom_codex = self.root / "custom-codex"
+        custom_codex.mkdir()
+        xdg = self.root / "custom-xdg"
+        xdg.mkdir()
+        with patch.dict(os.environ, {"CODEX_HOME": str(custom_codex), "XDG_CONFIG_HOME": str(xdg)}):
+            launch = self.launch(access="inspect", sandbox=True,
+                sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+        data = json.loads(launch.env["OPENCODE_CONFIG_CONTENT"])
+        context = json.loads(Path(data["plugins"][-1]).parent.joinpath("review-context.json").read_text())
+        self.assertIn(str(custom_codex.resolve()), context["secret_paths"])
+        self.assertIn(str((xdg / "git" / "credentials").resolve()), context["secret_paths"])
+
     def test_edit_defaults_external_directory_asks_and_add_dirs(self):
         extra = self.root / "extra"
         extra.mkdir()
@@ -582,6 +595,16 @@ class ReviewTests(OpenCodeHome):
         self.context_data["command_sandbox"] = {"backend": {"name": "bwrap"}}
         write_context(self.context, self.context_data)
         self.assertEqual(self.review("shell", {"command": "git status"})["decision"], "auto_approve")
+
+    def test_inspect_host_file_tools_deny_proc_environment_and_descriptors(self):
+        self.context_data.update(access="inspect", sandbox=True,
+                                 command_sandbox={"backend": {"name": "bwrap"}})
+        write_context(self.context, self.context_data)
+        with patch.dict(os.environ, {"GH_TOKEN": "dummy-host-token"}):
+            for path in ("/proc/self/environ", "/proc/self/cmdline", "/proc/self/fd/0", "/proc/self/mem",
+                         f"/proc/{os.getpid()}/environ", f"/proc/{os.getpid()}/task/{os.getpid()}/fd/1"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.review("read", {"path": path})["decision"], "deny")
 
     def test_gate_blocks_denied_command_and_unknown_shell_writes(self):
         self.assertEqual(self.review("shell", {"command": "rm -rf /"})["decision"], "deny")

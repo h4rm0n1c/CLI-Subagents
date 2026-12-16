@@ -107,6 +107,30 @@ def resolve(path: str) -> str:
         return path
 
 
+def sensitive_proc_path(value: str) -> bool:
+    """Detect procfs entries that expose same-uid process environments or memory handles."""
+    raw, resolved = forms(value)
+    for candidate in (raw, resolved):
+        if IS_WINDOWS:
+            continue
+        parts = posixpath.normpath(candidate).split("/")
+        if len(parts) < 3 or parts[1] != "proc":
+            continue
+        index = 2
+        if not (parts[index].isdigit() or parts[index] in {"self", "thread-self"}):
+            continue
+        tail = parts[index + 1:]
+        if not tail:
+            continue
+        if tail[0] in {"environ", "cmdline", "mem", "map_files"}:
+            return True
+        if tail[0] == "fd":
+            return True
+        if len(tail) >= 3 and tail[0] == "task" and tail[2] in {"environ", "cmdline", "mem", "map_files", "fd"}:
+            return True
+    return False
+
+
 def forms(value: str, base: str | None = None, home: str | None = None) -> tuple[str, str]:
     """(normalized, resolved) forms of a path."""
 

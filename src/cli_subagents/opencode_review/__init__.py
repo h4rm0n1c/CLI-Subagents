@@ -199,6 +199,8 @@ def decide(tool_call: dict[str, Any], payload: dict[str, Any], context: dict[str
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
         for value in rules.path_args(args):
             raw, resolved = paths.normalize(str(value)), paths.resolve(paths.normalize(str(value)))
+            if paths.sensitive_proc_path(raw) or paths.sensitive_proc_path(resolved):
+                return rules.deny("inspect host file tools cannot read process environments or memory handles")
             for secret in context.get("secret_paths") or []:
                 secret_raw, secret_real = paths.normalize(str(secret)), paths.resolve(paths.normalize(str(secret)))
                 if any(paths.inside(a, b) or paths.inside(b, a)

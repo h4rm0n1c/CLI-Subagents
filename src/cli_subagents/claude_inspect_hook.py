@@ -17,21 +17,21 @@ def _deny(reason: str) -> dict:
 
 
 def _secret(path: str, token_file: str, denied: list[str] | None = None) -> bool:
-    from cli_subagents.agy_review.paths import HOME_SECRETS, SECRET_DIRS, secret_reason
+    from cli_subagents.agy_review.paths import secret_reason, sensitive_proc_path
+    from cli_subagents.sandbox.policy import inspect_credential_roots
     try:
         target = Path(path).expanduser().resolve()
     except (OSError, RuntimeError):
         target = Path(path).expanduser().absolute()
+    if sensitive_proc_path(path) or sensitive_proc_path(str(target)):
+        return True
     home = Path.home().resolve()
-    roots = [home / item for item in (*HOME_SECRETS, *SECRET_DIRS, ".claude", ".codex", ".gemini",
-             ".cli-subagents", ".config/opencode", ".local/share/opencode", ".local/share/keyrings")]
+    roots = [Path(item) for item in inspect_credential_roots(dict(os.environ), token_file)]
     # Launcher requests contain the pre-sandbox environment and must never be
     # exposed through Claude's host-side Read tool, even with a custom CSA home.
     from cli_subagents.config import jobs_dir
     roots.append(jobs_dir())
     roots.extend(Path(item).expanduser().absolute() for item in (denied or []))
-    if token_file:
-        roots.append(Path(token_file).expanduser().absolute())
     if any(target == item or item in target.parents or target in item.parents for item in roots):
         return True
     if secret_reason(str(target), [str(home)]):
