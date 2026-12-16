@@ -140,6 +140,8 @@ class LiveBwrapTests(unittest.TestCase):
             targets = json.dumps([[host, port] for host in ["127.0.0.1", *host_ips]] +
                                  [[gateway, 443]] + [[dns, port] for dns in resolvers for port in (80, 53)])
             probe = ("import json,socket,sys; targets=json.loads(sys.argv[1]); "
+                     "dns=next(line.split()[1] for line in open('/etc/resolv.conf') if line.startswith('nameserver ')); "
+                     "targets.append([dns,80]); "
                      "bad=[]; "
                      "\nfor host,port in targets:\n try:\n  s=socket.create_connection((host,port),timeout=1); s.close(); bad.append(host)\n "
                      "except OSError: pass\n"
