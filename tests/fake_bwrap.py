@@ -11,7 +11,8 @@ def main() -> int:
     argv = sys.argv[1:]
     if "--info-fd" in argv:
         fd = int(argv[argv.index("--info-fd") + 1])
-        os.write(fd, json.dumps({"child-pid": os.getpid()}).encode())
+        child_pid = int(os.environ.get("FAKE_BWRAP_CHILD_PID", "4242"))
+        os.write(fd, json.dumps({"child-pid": child_pid}).encode())
         os.close(fd)
     if "--block-fd" in argv:
         fd = int(argv[argv.index("--block-fd") + 1])

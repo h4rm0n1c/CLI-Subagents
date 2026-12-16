@@ -126,7 +126,8 @@ class BwrapBackendTests(unittest.TestCase):
         command = Command(["/bin/true"], str(self.repo), {"PATH": "/usr/bin:/bin"}, Network.EGRESS)
         record = self.root / "pasta.json"
         with patch.dict(os.environ, {"FAKE_PASTA_RECORD": str(record),
-                                    "FAKE_BWRAP_RECORD": str(self.root / "argv.json")}), \
+                                    "FAKE_BWRAP_RECORD": str(self.root / "argv.json"),
+                                    "FAKE_BWRAP_CHILD_PID": "87654"}), \
              patch("cli_subagents.sandbox.backends.bwrap._program",
                    side_effect=lambda name: str(self.fake_pasta) if name == "pasta" else None):
             code = execute(policy, command, {"name": "bwrap", "command": [str(self.fake)]}, self.scratch)
@@ -136,7 +137,7 @@ class BwrapBackendTests(unittest.TestCase):
         namespace_pid = int(pasta_args[-1])
         self.assertIn("--info-fd", bwrap_args)
         self.assertIn("--block-fd", bwrap_args)
-        self.assertNotEqual(namespace_pid, 0)
+        self.assertEqual(namespace_pid, 87654)
         self.assertIn("--no-map-gw", pasta_args)
         for option in ("-t", "-u", "-T", "-U"):
             index = pasta_args.index(option)
