@@ -428,6 +428,31 @@ class InspectPlumbingTests(unittest.TestCase):
                 result = opencode.prepare(event, context)
             self.assertIn("--request", result["command"])
 
+    def test_codex_network_helper_installs_routes_before_mapped_unshare(self):
+        from types import SimpleNamespace
+        from cli_subagents.sandbox.backends import codex_netns
+
+        with tempfile.TemporaryDirectory() as folder:
+            resolver = Path(folder) / "resolv.conf"
+            resolver.write_text("nameserver 198.18.0.1\n", encoding="utf-8")
+            events = []
+            argv = ["codex_netns.py", "--resolver", str(resolver), "--host-addresses", "[]",
+                    "--allow-networks", "[]", "--unshare", "/usr/bin/unshare", "--uid", "1234",
+                    "--gid", "2345", "--", "/codex", "exec"]
+            with patch.object(codex_netns.sys, "argv", argv), \
+                 patch.object(codex_netns, "_mount_resolver"), \
+                 patch.object(codex_netns, "require_route_tools", return_value=("/fake/ip", "/fake/nsenter")), \
+                 patch.object(codex_netns, "install_routes", side_effect=lambda *a, **kw: events.append("routes")), \
+                 patch.object(codex_netns.subprocess, "run",
+                              return_value=SimpleNamespace(stdout="--map-user --map-group")), \
+                 patch.object(codex_netns.os, "execvpe",
+                              side_effect=lambda path, args, env: events.append((path, args))):
+                self.assertEqual(codex_netns.main(), 125)
+            self.assertEqual(events[0], "routes")
+            self.assertEqual(events[1][0], "/usr/bin/unshare")
+            self.assertEqual(events[1][1], ["/usr/bin/unshare", "--user", "--map-user=1234",
+                                             "--map-group=2345", "--", "/codex", "exec"])
+
 
 if __name__ == "__main__":
     unittest.main()

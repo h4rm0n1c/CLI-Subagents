@@ -413,7 +413,8 @@ def _parent_overrides(job_id: str) -> list[str]:
 
 def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str | None,
                                slirp4netns: str | None, unshare: str | None,
-                               python: str, helper: Path, allow_networks: list[str] | None = None) -> list[str]:
+                               python: str, helper: Path, uid: int, gid: int,
+                               allow_networks: list[str] | None = None) -> list[str]:
     """Start Codex in a private egress netns before its own command sandbox exists."""
     nameservers = host_nameservers()
     if not nameservers:
@@ -421,6 +422,9 @@ def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str
     from cli_subagents.sandbox.backends.network import (SLIRP_DNS_ADDRESS, host_addresses,
                                                         pasta_dns_address, pasta_dns_host, require_route_tools)
     ip, _ = require_route_tools()
+    if not unshare or not Path(unshare).is_absolute():
+        raise RuntimeError("Codex inspect needs an absolute util-linux unshare executable")
+    unshare = str(Path(unshare).resolve())
     if pasta:
         dns_address = pasta_dns_address(ip)
         dns_host = pasta_dns_host(nameservers)
@@ -430,15 +434,16 @@ def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str
     resolver.write_text(f"nameserver {dns_address}\n", encoding="utf-8")
     os.chmod(resolver, 0o600)
     wrapped = [python, "-I", str(helper), "--resolver", str(resolver), "--host-addresses",
-               json.dumps(host_addresses(ip)), "--allow-networks", json.dumps(allow_networks or []), "--", *command]
+               json.dumps(host_addresses(ip)), "--allow-networks", json.dumps(allow_networks or []),
+               "--unshare", unshare, "--uid", str(uid), "--gid", str(gid), "--", *command]
     if pasta:
         wrapped[3:3] = ["--mount-namespace"]
         network = [pasta, "--foreground", "--config-net", "--no-map-gw", "-t", "none", "-u", "none",
                    "-T", "none", "-U", "none", "--dns-forward", dns_address,
                    "--dns-host", dns_host]
         return [*network, "--", *wrapped]
-    if not slirp4netns or not unshare:
-        raise RuntimeError("Codex inspect needs pasta or slirp4netns plus unshare")
+    if not slirp4netns:
+        raise RuntimeError("Codex inspect needs pasta or slirp4netns")
     wrapped[3:3] = ["--slirp", slirp4netns]
     return [unshare, "--user", "--map-root-user", "--net", "--mount", "--fork", "--propagation", "private",
             "--", *wrapped]
@@ -1115,6 +1120,7 @@ class CodexRuntime:
                 argv, jobs_dir() / spec.job_id / "codex-resolv.conf",
                 pasta=find_program("pasta"), slirp4netns=find_program("slirp4netns"),
                 unshare=find_program("unshare"), python=str(Path(os.sys.executable).resolve()), helper=helper,
+                uid=os.getuid(), gid=os.getgid(),
                 allow_networks=inspect.allow_networks)
             argv = networked
         note = WORKER_NOTE.rstrip("]\n") + (INSPECT_SCRATCH_NOTE if spec.access == "inspect" else "") + \

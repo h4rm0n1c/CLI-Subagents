@@ -96,7 +96,12 @@ resolution without opening TCP or other traffic to a LAN resolver or gateway.
 `[inspect].allow_networks` can explicitly re-allow narrow CIDRs; it defaults
 to an empty list. Linux `ip` and `nsenter` are required and missing tools fail
 closed. In Codex's process-level namespace, csa installs the same routes
-before dropping all capabilities and starting Codex.
+before starting Codex. The wrapper must retain its namespace capabilities
+while it installs the resolver and routes. It then starts Codex through
+util-linux `unshare --user --map-user=<host uid> --map-group=<host gid>`;
+Codex runs mapped back to the real user without those capabilities, while
+the network routes remain protected. csa resolves `unshare` to an absolute
+executable and fails closed unless its help reports both mapping options.
 
 Claude and OpenCode run their agent process on the host and start each shell
 inside its own bwrap network namespace. Codex runs differently: csa starts the
