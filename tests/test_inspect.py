@@ -23,7 +23,8 @@ from cli_subagents.sandbox import launcher
 from cli_subagents.sandbox.launcher import execute
 from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError, SandboxError
 from cli_subagents.sandbox import policy as sandbox_policy
-from cli_subagents.sandbox.backends.bwrap_exec import _sandbox_cwd, main as bwrap_exec_main, prepare_scratch
+from cli_subagents.sandbox.backends.bwrap_exec import (_codex_scratch_source, _sandbox_cwd,
+    main as bwrap_exec_main, prepare_scratch)
 from cli_subagents.sandbox.integrations.inspect_command import request as inspect_request
 
 FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
@@ -138,6 +139,7 @@ class BwrapBackendTests(unittest.TestCase):
              patch("cli_subagents.sandbox.backends.bwrap._program",
                    side_effect=lambda name: str(self.fake_pasta) if name == "pasta" else None):
             with patch("cli_subagents.sandbox.backends.bwrap_exec._shared_resolver", return_value=resolver_text), \
+                 patch("cli_subagents.sandbox.backends.bwrap_exec._codex_scratch_source", return_value="/tmp/csa-work"), \
                  patch("cli_subagents.sandbox.backends.bwrap_exec.tempfile.mkstemp", side_effect=alias_mkstemp), \
                  patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
                 code = bwrap_exec_main()
@@ -169,6 +171,7 @@ class BwrapBackendTests(unittest.TestCase):
              patch("cli_subagents.sandbox.backends.bwrap_exec._shared_resolver", return_value=resolver_text), \
              patch("cli_subagents.sandbox.backends.bwrap_exec._nameservers",
                    side_effect=AssertionError("must not read host resolver in shared mode")), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._codex_scratch_source", return_value="/tmp/csa-work"), \
              patch("cli_subagents.sandbox.backends.bwrap_exec.tempfile.mkstemp", side_effect=alias_mkstemp), \
              patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
             self.assertEqual(bwrap_exec_main(), 0)
@@ -206,14 +209,29 @@ class BwrapBackendTests(unittest.TestCase):
              patch("cli_subagents.sandbox.backends.bwrap_exec._shared_resolver", return_value=resolver_text), \
              patch("cli_subagents.sandbox.backends.bwrap_exec._nameservers",
                    side_effect=AssertionError("must not read host resolver in shared mode")), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._codex_scratch_source", return_value="/tmp/csa-work"), \
              patch("cli_subagents.sandbox.backends.bwrap_exec.tempfile.mkstemp", side_effect=alias_mkstemp), \
              patch.object(Path, "write_text", deny_host_scratch_write), \
              patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
             self.assertEqual(bwrap_exec_main(), 0)
         argv = json.loads((self.root / "shared-argv.json").read_text(encoding="utf-8"))
+        bind_pairs = [(argv[index + 1], argv[index + 2]) for index, item in enumerate(argv[:-2]) if item == "--bind"]
+        self.assertIn(("/tmp/csa-work", "/.csa-inspect-scratch-source/scratch"), bind_pairs)
+        self.assertIn(("/.csa-inspect-scratch-source/scratch", "/tmp/csa-work"), bind_pairs)
+        self.assertIn("/.csa-inspect-scratch-source", argv[argv.index("--tmpfs", argv.index("/tmp/csa-work") + 1) + 1:])
         mask_source = next(argv[index + 1] for index, item in enumerate(argv[:-2])
                            if item == "--ro-bind" and argv[index + 1].startswith("/tmp/csa-work/.csa/empty-mask-"))
         self.assertTrue(mask_source.startswith("/tmp/csa-work/.csa/empty-mask-"))
+
+    def test_codex_scratch_alias_must_be_same_inode_as_policy_scratch(self):
+        from types import SimpleNamespace
+        directory = SimpleNamespace(st_mode=0o040700, st_dev=41, st_ino=902)
+        with patch("cli_subagents.sandbox.backends.bwrap_exec.os.stat", side_effect=[directory, directory]):
+            self.assertEqual(_codex_scratch_source(self.scratch), "/tmp/csa-work")
+        different = SimpleNamespace(st_mode=0o040700, st_dev=41, st_ino=903)
+        with patch("cli_subagents.sandbox.backends.bwrap_exec.os.stat", side_effect=[directory, different]):
+            with self.assertRaisesRegex(RuntimeError, "does not match the policy scratch"):
+                _codex_scratch_source(self.scratch)
 
     def test_pasta_attaches_to_bwrap_child_and_blocks_host_loopback_forwarding(self):
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)

@@ -7,6 +7,7 @@ import ipaddress
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,20 @@ def _sandbox_cwd(cwd: str, scratch: Path) -> str:
     except ValueError:
         return str(target)
     return str(Path("/tmp/csa-work") / relative)
+
+
+def _codex_scratch_source(scratch: Path, alias: str = "/tmp/csa-work") -> str:
+    """Use Codex's writable mount only when it is the exact policy scratch inode."""
+    try:
+        expected = os.stat(scratch)
+        mounted = os.stat(alias)
+    except OSError as exc:
+        raise RuntimeError(f"Codex inspect scratch alias is unavailable: {exc}") from exc
+    if not stat.S_ISDIR(expected.st_mode) or not stat.S_ISDIR(mounted.st_mode):
+        raise RuntimeError("Codex inspect scratch and namespace alias must be directories")
+    if (expected.st_dev, expected.st_ino) != (mounted.st_dev, mounted.st_ino):
+        raise RuntimeError("Codex inspect /tmp/csa-work does not match the policy scratch")
+    return alias
 
 
 def _nameservers() -> list[str]:
@@ -188,11 +203,26 @@ def main() -> int:
         os.makedirs(internals / "gh", mode=0o700, exist_ok=True)
         resolv.write_text(f"nameserver {dns_address}\n", encoding="utf-8")
         os.chmod(resolv, 0o600)
+    scratch_source = str(scratch)
+    staging = "/.csa-inspect-scratch-source"
+    if share_network:
+        try:
+            scratch_source = _codex_scratch_source(scratch, sandbox_work)
+        except Exception as exc:
+            print(f"inspect Codex scratch verification failed: {exc}", file=sys.stderr)
+            return 125
     argv = [data["bwrap"], "--unshare-all", "--new-session", "--die-with-parent", "--cap-drop", "ALL",
             "--ro-bind", "/", "/", "--ro-bind", str(resolv), "/etc/resolv.conf",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
-            "--dir", sandbox_work, "--bind", str(scratch), sandbox_work,
-            "--tmpfs", str(Path.home()), "--tmpfs", home]
+            "--proc", "/proc", "--dev", "/dev"]
+    if share_network:
+        argv += ["--dir", staging, "--dir", staging + "/scratch", "--bind", scratch_source, staging + "/scratch"]
+    argv += ["--tmpfs", "/tmp", "--tmpfs", "/run", "--dir", sandbox_work,
+             "--bind", staging + "/scratch" if share_network else scratch_source, sandbox_work]
+    if share_network:
+        # The target mount retains the scratch inode; the staging path itself is
+        # replaced so the command cannot browse it as a second workspace path.
+        argv += ["--tmpfs", staging]
+    argv += ["--tmpfs", str(Path.home()), "--tmpfs", home]
     if data.get("share_network"):
         argv += ["--share-net"]
     mask_dir = Path(sandbox_work) / ".csa" if share_network else internals

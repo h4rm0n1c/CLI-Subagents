@@ -73,7 +73,10 @@ restricted `GH_TOKEN` from `[inspect] github_token_file` is added.
 Codex replaces its namespace's `/tmp` with a private tmpfs, then restores only
 explicit read grants and its inspect request directory from a temporary bind
 of the host `/tmp`. The holding bind is detached after those paths are mounted,
-so unrelated entries such as temporary SSH agent sockets are not visible.
+so unrelated entries such as temporary SSH agent sockets are not visible. Its
+outer workspace-write sandbox also retains its protected-name masks in scratch
+as defense in depth against repository metadata or agent configuration created
+there during a job.
 
 The global Git config in scratch contains only `safe.directory`; system config,
 credential helpers, URL rewrites and extra HTTP headers are disabled. `GH_CONFIG_DIR`
