@@ -1039,9 +1039,11 @@ class CodexRuntime:
             job = jobs_dir() / spec.job_id
             inspect_home = job / "codex-home"
             inspect_scratch = job / "inspect-scratch"
+            inspect_requests = job / "inspect-requests"
             inspect_network_marker = secrets.token_hex(24)
             make_private_dir(inspect_home)
             inspect_scratch.mkdir(mode=0o700, exist_ok=True)
+            make_private_dir(inspect_requests)
             # Only the host Codex process receives the account login. Shells are
             # rewritten through bwrap, whose HOME is an unrelated empty tmpfs.
             auth = account.home / "auth.json"
@@ -1088,7 +1090,8 @@ class CodexRuntime:
             argv += ["-c", "sandbox_workspace_write.network_access=true", "--dangerously-bypass-hook-trust",
                      "--disable", "code_mode", "-c", "features.hooks=true", "-c",
                      "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=" +
-                     _toml_value(hook_command) + ",timeout=15,onFailure=\"block\"}]}]"]
+                     _toml_value(hook_command) + ",timeout=15,onFailure=\"block\"}]}]",
+                     "-c", f"sandbox_workspace_write.writable_roots={_toml_value([str(inspect_requests)])}"]
         elif spec.access == "edit" and config.network_access:
             # Codex's workspace-write sandbox blocks network by default, on Windows (mxc) even
             # local sockets, so test runners such as VSTest hang. Claude edit jobs have network too.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import errno
 import os
 from pathlib import Path
 import shlex
@@ -18,8 +19,9 @@ from cli_subagents.runtimes.base import ACCESS_LEVELS
 from cli_subagents import cli
 from cli_subagents.sandbox.backends import get_backend
 from cli_subagents.sandbox.integrations import opencode
+from cli_subagents.sandbox import launcher
 from cli_subagents.sandbox.launcher import execute
-from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError
+from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError, SandboxError
 from cli_subagents.sandbox import policy as sandbox_policy
 from cli_subagents.sandbox.backends.bwrap_exec import _sandbox_cwd, main as bwrap_exec_main
 from cli_subagents.sandbox.integrations.inspect_command import request as inspect_request
@@ -356,10 +358,20 @@ class InspectPlumbingTests(unittest.TestCase):
                 self.assertEqual(claude_inspect_hook.handle({"tool_name": "Monitor", "tool_input": {}}, "j")["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_codex_hook_wraps_bash_and_rejects_other_tools(self):
-        with patch("cli_subagents.codex_inspect_hook._request", return_value="wrapped") as request:
-            result = codex_inspect_hook.handle({"tool_name": "Bash", "tool_input": {"command": "rg TODO"}, "cwd": "/repo"}, "job")
+        with patch("cli_subagents.codex_inspect_hook._host_cwd", return_value="/host/scratch/sub"), \
+             patch("cli_subagents.codex_inspect_hook._request", return_value="wrapped") as request:
+            result = codex_inspect_hook.handle({"tool_name": "Bash", "tool_input": {
+                "command": "rg TODO", "workdir": "/tmp/csa-work/sub", "cwd": "/tmp/csa-work/sub"},
+                "cwd": "/repo"}, "job")
         request.assert_called_once()
         self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["command"], "wrapped")
+        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["cwd"], "/host/scratch/sub")
+        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["workdir"], "/host/scratch/sub")
+        with patch("cli_subagents.codex_inspect_hook._host_cwd", return_value="/host/scratch"), \
+             patch("cli_subagents.codex_inspect_hook._request", return_value="wrapped"):
+            result = codex_inspect_hook.handle({"tool_name": "Bash", "tool_input": {
+                "command": "pwd", "workdir": "/tmp/csa-work"}, "cwd": "/repo"}, "job")
+        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["workdir"], "/host/scratch")
         self.assertEqual(codex_inspect_hook.handle({"tool_name": "Read", "tool_input": {}}, "job")["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_codex_inspect_request_requires_and_preserves_only_its_marker(self):
@@ -380,9 +392,49 @@ class InspectPlumbingTests(unittest.TestCase):
                     {"PATH": "/bin", "CSA_INSPECT_NETNS": "expected-marker", "GH_TOKEN": "hostile"}, 10)
             request_args = shlex.split(wrapped)
             request_path = Path(request_args[request_args.index("--request") + 1])
+            self.assertEqual(request_path.parent, job / "inspect-requests")
             data = json.loads(request_path.read_text(encoding="utf-8"))
             self.assertEqual(data["command"]["env"]["CSA_INSPECT_NETNS"], "expected-marker")
             self.assertNotIn("GH_TOKEN", data["command"]["env"])
+
+    def test_launcher_uses_immutable_inspect_baseline_and_rejects_forgery(self):
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder) / "job"
+            requests = job / "inspect-requests"
+            requests.mkdir(parents=True)
+            scratch = job / "scratch"
+            scratch.mkdir()
+            baseline_policy = Policy([str(scratch)], inspect=True).to_dict()
+            backend = {"name": "bwrap", "command": ["/usr/bin/bwrap"]}
+            (job / "inspect-policy.json").write_text(json.dumps({"policy": baseline_policy, "backend": backend}),
+                                                      encoding="utf-8")
+            command = Command(["/bin/sh", "-c", "true"], str(scratch), {}, Network.NONE).to_dict()
+            good = requests / "good.json"
+            good.write_text(json.dumps({"version": 1, "policy": baseline_policy, "command": command,
+                                        "backend": {"name": "attacker"}}), encoding="utf-8")
+            with patch.object(launcher, "execute", return_value=7) as execute_mock:
+                self.assertEqual(launcher.consume(good), 7)
+            self.assertEqual(execute_mock.call_args.args[:3],
+                             (Policy.from_dict(baseline_policy), Command.from_dict(command), backend))
+
+            forged = requests / "forged.json"
+            weakened = {**baseline_policy, "workspaces": [str(job)]}
+            forged.write_text(json.dumps({"version": 1, "policy": weakened, "command": command}), encoding="utf-8")
+            with patch.object(launcher, "execute") as execute_mock:
+                with self.assertRaisesRegex(SandboxError, "does not match its immutable baseline"):
+                    launcher.consume(forged)
+            execute_mock.assert_not_called()
+
+    def test_launcher_consume_preserves_permission_and_readonly_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            request_path = Path(folder) / "request.json"
+            request_path.write_text("{}", encoding="utf-8")
+            for error_number, message in ((errno.EACCES, "Permission denied"),
+                                          (errno.EROFS, "Read-only file system")):
+                with self.subTest(errno=error_number), patch.object(
+                        Path, "rename", side_effect=OSError(error_number, message)):
+                    with self.assertRaisesRegex(SandboxError, f"errno {error_number}: {message}"):
+                        launcher.consume(request_path)
 
     def test_inspect_request_translates_only_the_sandbox_scratch_cwd(self):
         with tempfile.TemporaryDirectory() as folder:

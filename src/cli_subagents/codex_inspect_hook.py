@@ -16,6 +16,12 @@ def _request(*args, **kwargs):
     return request(*args, **kwargs)
 
 
+def _host_cwd(job_id: str, cwd: str) -> str:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from cli_subagents.sandbox.integrations.inspect_command import host_cwd
+    return host_cwd(job_id, cwd)
+
+
 def _deny(reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": "Inspect job: " + reason}}
@@ -29,13 +35,20 @@ def handle(payload: dict, job_id: str) -> dict | None:
         line = tool.get("command")
         if not isinstance(line, str) or not line.strip():
             return _deny("shell command is missing")
-        cwd = str(tool.get("cwd") or payload.get("cwd") or os.getcwd())
+        cwd = str(tool.get("cwd") or tool.get("workdir") or payload.get("cwd") or os.getcwd())
         try:
+            translated_cwd = _host_cwd(job_id, cwd)
             wrapped = _request(job_id, line, cwd, dict(os.environ), 0)
         except Exception as exc:
             return _deny(str(exc)[:500])
+        updated = {**tool, "command": wrapped}
+        cwd_fields = [key for key in ("cwd", "workdir") if key in tool]
+        for key in cwd_fields:
+            updated[key] = translated_cwd
+        if not cwd_fields:
+            updated["cwd"] = translated_cwd
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                                       "updatedInput": {**tool, "command": wrapped}}}
+                                       "updatedInput": updated}}
     if isinstance(name, str) and name.startswith("mcp__csa_parent__"):
         return None
     return _deny("only sandboxed Bash commands and the parent channel are enabled")

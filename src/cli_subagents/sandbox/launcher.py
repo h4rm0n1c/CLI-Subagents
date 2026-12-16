@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+import errno
 import json
 import os
 from pathlib import Path
@@ -469,15 +470,33 @@ def consume(path: Path, *, parent_pid: int | None = None) -> int:
     try:
         path.rename(running)
     except OSError as exc:
-        raise SandboxError("the command request is missing or already consumed") from exc
+        if exc.errno == errno.ENOENT:
+            raise SandboxError(f"the command request is missing or already consumed (errno {exc.errno}: {exc.strerror})") from exc
+        raise SandboxError(f"cannot consume command request {path}: errno {exc.errno}: {exc.strerror}") from exc
     try:
         if running.stat().st_size > 2 * 1024 * 1024:
             raise SandboxError("command request is too large")
         data = json.loads(running.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("version") != 1:
             raise SandboxError("unknown command request version")
-        return execute(Policy.from_dict(data.get("policy")), Command.from_dict(data.get("command")),
-                       data.get("backend") or {}, path.parent, parent_pid=parent_pid)
+        if path.parent.name == "inspect-requests":
+            baseline_path = path.parent.parent / "inspect-policy.json"
+            try:
+                baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+                baseline_policy = baseline["policy"]
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise SandboxError("inspect policy baseline is missing or invalid") from exc
+            if data.get("policy") != baseline_policy:
+                raise SandboxError("inspect request policy does not match its immutable baseline")
+            policy = Policy.from_dict(baseline_policy)
+            backend = baseline.get("backend") or {}
+            folder = path.parent
+        else:
+            policy = Policy.from_dict(data.get("policy"))
+            backend = data.get("backend") or {}
+            folder = path.parent
+        return execute(policy, Command.from_dict(data.get("command")), backend, folder,
+                       parent_pid=parent_pid)
     finally:
         running.unlink(missing_ok=True)
 

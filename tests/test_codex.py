@@ -362,6 +362,8 @@ class CodexJobTests(TempHome):
         self.assertEqual(hook_override.count("type=\"command\""), 1)
         self.assertIn("--dangerously-bypass-hook-trust", launch.argv)
         self.assertIn("sandbox_workspace_write.network_access=true", launch.argv)
+        writable_override = next(value for value in launch.argv if value.startswith("sandbox_workspace_write.writable_roots="))
+        self.assertIn(str(job / "inspect-requests"), writable_override)
         self.assertNotIn("mcp_servers.cli-subagents.enabled=true", launch.argv)
         self.assertEqual(launch.argv[0], "/fake/pasta")
         for option in ("-t", "-u", "-T", "-U"):

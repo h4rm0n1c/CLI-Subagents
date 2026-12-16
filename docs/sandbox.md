@@ -115,7 +115,12 @@ Codex's workspace-write sandbox.
 
 Codex keeps its native workspace-write sandbox as an outer layer, with only
 the per-job scratch folder writable. A job-scoped PreToolUse hook rewrites
-shell calls to bwrap and denies other local tools. csa gives that launch an
+shell calls to bwrap and denies other local tools. The hook updates a
+scratch-relative working directory to its host-side path before Codex starts
+the launcher. One-use requests live in a separate per-job `inspect-requests`
+folder writable to Codex but hidden from bwrap workloads. The launcher reads
+the policy and backend from the per-job `inspect-policy.json` baseline and
+rejects a request whose embedded policy differs. csa gives that launch an
 empty per-job `CODEX_HOME` with only the account auth file linked for the host
 Codex process. The hook bypass flag is limited to this isolated launch; user,
 project and plugin hook sources are not loaded. If a system Codex hook source

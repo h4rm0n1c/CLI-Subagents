@@ -25,15 +25,18 @@ def safe_environment(env: dict[str, str]) -> dict[str, str]:
     return allowed
 
 
-def request(job_id: str, line: str, cwd: str, env: dict[str, str], timeout: float) -> str:
-    folder = jobs_dir() / job_id
-    baseline_path = folder / "inspect-policy.json"
+def _baseline(job_id: str) -> tuple[Path, dict[str, Any], Policy]:
+    job = jobs_dir() / job_id
+    path = job / "inspect-policy.json"
     try:
-        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-        policy = Policy.from_dict(baseline["policy"])
-        backend = baseline["backend"]
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return job, data, Policy.from_dict(data["policy"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise PolicyError("inspect policy is missing or invalid") from exc
+
+
+def validated_cwd(policy: Policy, cwd: str) -> str:
+    """Map the stable in-sandbox scratch path to its host job path and validate it."""
     scratch = Path(policy.workspaces[0]).resolve()
     requested_cwd = Path(cwd)
     try:
@@ -41,22 +44,34 @@ def request(job_id: str, line: str, cwd: str, env: dict[str, str], timeout: floa
     except ValueError:
         pass
     else:
-        # Workers see the stable sandbox path; hooks run on the host and must
-        # translate it back to the job-private scratch before validating it.
         requested_cwd = scratch / relative
     canonical = str(requested_cwd.resolve())
     allowed = [*policy.workspaces, *policy.readonly]
     if not any(_inside(canonical, root) for root in allowed):
         raise PolicyError("inspect shell cwd is outside scratch and read-only grants")
+    return canonical
+
+
+def host_cwd(job_id: str, cwd: str) -> str:
+    """Return the validated host path for a worker's cwd."""
+    _job, _data, policy = _baseline(job_id)
+    return validated_cwd(policy, cwd)
+
+
+def request(job_id: str, line: str, cwd: str, env: dict[str, str], timeout: float) -> str:
+    folder, baseline, policy = _baseline(job_id)
+    backend = baseline["backend"]
+    canonical = validated_cwd(policy, cwd)
     allowed_env = safe_environment(env)
     if policy.network_marker:
         if env.get("CSA_INSPECT_NETNS") != policy.network_marker:
             raise PolicyError("Codex inspect shell is missing its csa isolated-network marker")
         allowed_env["CSA_INSPECT_NETNS"] = policy.network_marker
     command = Command(["/bin/sh", "-lc", line], canonical, allowed_env, Network.EGRESS, timeout)
-    make_private_dir(folder)
-    path = folder / ("inspect-command-" + secrets.token_hex(16) + ".json")
-    write_json(path, {"version": 1, "policy": policy.to_dict(), "command": command.to_dict(), "backend": backend})
+    requests = folder / "inspect-requests"
+    make_private_dir(requests)
+    path = requests / ("inspect-command-" + secrets.token_hex(16) + ".json")
+    write_json(path, {"version": 1, "policy": policy.to_dict(), "command": command.to_dict()})
     launcher = Path(__file__).resolve().parents[1] / "__main__.py"
     return shlex.join([python_executable(), "-I", str(launcher), "--request", str(path), "--parent-pid"]) + " $$"
 
