@@ -85,7 +85,8 @@ def install_routes(ip: str, *, dns: list[str], host_ips: list[str], allow_networ
                    nsenter: str | None = None, target_pid: int | None = None,
                    runner=subprocess.run) -> None:
     """Blackhole local/special destinations, then add DNS and explicit CIDR exceptions."""
-    prefix = [nsenter, "--target", str(target_pid), "--user", "--net", "--"] if nsenter else []
+    prefix = ([nsenter, "--target", str(target_pid), "--preserve-credentials", "--user", "--net", "--"]
+              if nsenter else [])
     if nsenter and (not target_pid or target_pid <= 0):
         raise PolicyError("inspect route setup has no sandbox namespace PID")
     gateways = _gateways(ip, prefix, runner)

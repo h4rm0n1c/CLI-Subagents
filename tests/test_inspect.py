@@ -261,6 +261,7 @@ class BwrapBackendTests(unittest.TestCase):
                                     allow_networks=["192.168.69.8/32"], nsenter="/usr/bin/nsenter",
                                     target_pid=87654, runner=run)
         route_calls = [argv for argv, kwargs in calls if "route" in argv]
+        self.assertTrue(all("--preserve-credentials" in argv for argv in route_calls))
         self.assertTrue(any("blackhole" in argv and "10.0.0.0/8" in argv for argv in route_calls))
         self.assertTrue(any("blackhole" in argv and "10.0.2.15/32" in argv for argv in route_calls))
         self.assertTrue(any("198.18.0.1/32" in argv and "via" in argv for argv in route_calls))
