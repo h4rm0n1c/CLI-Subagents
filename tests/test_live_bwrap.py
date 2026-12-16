@@ -6,6 +6,7 @@ contents; they only ask the sandbox to open known sensitive paths.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import socket
@@ -122,11 +123,31 @@ class LiveBwrapTests(unittest.TestCase):
         if not (Path("/usr/bin/curl").exists() or Path("/bin/curl").exists()):
             self.skipTest("curl is unavailable")
         listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
+        listener.bind(("0.0.0.0", 0))
         listener.listen(1)
         port = listener.getsockname()[1]
+        from cli_subagents.sandbox.backends.network import host_addresses, host_nameservers
+        host_ips = [value for value in host_addresses("/usr/bin/ip")
+                    if ":" not in value and not value.startswith("127.")]
+        routes = json.loads(subprocess.run(["ip", "-j", "-4", "route", "show", "default"],
+                                           check=True, capture_output=True, text=True).stdout)
+        gateway = next((item.get("gateway") for item in routes if item.get("gateway")), None)
+        if not host_ips or not gateway:
+            listener.close()
+            self.skipTest("host LAN address or IPv4 gateway is unavailable")
         try:
-            self.assertEqual(self.run_shell(f"! curl --connect-timeout 2 -sS http://127.0.0.1:{port}/ >/dev/null 2>&1 && curl --connect-timeout 8 -fsS https://api.github.com/ >/dev/null", Network.EGRESS), 0)
+            resolvers = host_nameservers()
+            targets = json.dumps([[host, port] for host in ["127.0.0.1", *host_ips]] +
+                                 [[gateway, 443]] + [[dns, port] for dns in resolvers for port in (80, 53)])
+            probe = ("import json,socket,sys; targets=json.loads(sys.argv[1]); "
+                     "bad=[]; "
+                     "\nfor host,port in targets:\n try:\n  s=socket.create_connection((host,port),timeout=1); s.close(); bad.append(host)\n "
+                     "except OSError: pass\n"
+                     "sys.exit(1 if bad else 0)")
+            line = (f"getent ahosts api.github.com >/dev/null && "
+                    f"python3 -I -c {shlex.quote(probe)} {shlex.quote(targets)} && "
+                    "curl --connect-timeout 8 -fsS https://api.github.com/ >/dev/null")
+            self.assertEqual(self.run_shell(line, Network.EGRESS), 0)
         finally:
             listener.close()
 

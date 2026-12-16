@@ -21,7 +21,7 @@ from cli_subagents.sandbox.integrations import opencode
 from cli_subagents.sandbox.launcher import execute
 from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError
 from cli_subagents.sandbox import policy as sandbox_policy
-from cli_subagents.sandbox.backends.bwrap_exec import _sandbox_cwd
+from cli_subagents.sandbox.backends.bwrap_exec import _nameservers, _sandbox_cwd
 from cli_subagents.sandbox.integrations.inspect_command import request as inspect_request
 
 FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
@@ -49,6 +49,23 @@ class BwrapBackendTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def fake_route_tools(self) -> Path:
+        folder = self.root / "route-tools"
+        folder.mkdir(exist_ok=True)
+        fake_ip = folder / "ip"
+        fake_ip.write_text(f"#!{sys.executable}\nimport json,sys\n"
+                           "if 'address' in sys.argv: print('[{\"addr_info\":[]}]')\n"
+                           "elif 'show' in sys.argv and '-6' in sys.argv: print('[]')\n"
+                           "elif 'show' in sys.argv: print('[{\"gateway\":\"10.0.2.2\"}]')\n",
+                           encoding="utf-8")
+        fake_nsenter = folder / "nsenter"
+        fake_nsenter.write_text(f"#!{sys.executable}\nimport os,sys\n"
+                                "command=sys.argv[sys.argv.index('--')+1:]\n"
+                                "os.execv(command[0], command)\n", encoding="utf-8")
+        fake_ip.chmod(0o755)
+        fake_nsenter.chmod(0o755)
+        return folder
 
     def test_policy_to_argv_and_environment_allowlist(self):
         token = self.root / "readonly-token"
@@ -125,7 +142,9 @@ class BwrapBackendTests(unittest.TestCase):
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
         command = Command(["/bin/true"], str(self.repo), {"PATH": "/usr/bin:/bin"}, Network.EGRESS)
         record = self.root / "pasta.json"
-        with patch.dict(os.environ, {"FAKE_PASTA_RECORD": str(record),
+        route_tools = self.fake_route_tools()
+        with patch.dict(os.environ, {"PATH": str(route_tools) + os.pathsep + os.environ.get("PATH", ""),
+                                    "FAKE_PASTA_RECORD": str(record),
                                     "FAKE_BWRAP_RECORD": str(self.root / "argv.json"),
                                     "FAKE_BWRAP_CHILD_PID": "87654"}), \
              patch("cli_subagents.sandbox.backends.bwrap._program",
@@ -139,6 +158,12 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertIn("--block-fd", bwrap_args)
         self.assertEqual(namespace_pid, 87654)
         self.assertIn("--no-map-gw", pasta_args)
+        self.assertIn("--config-net", pasta_args)
+        self.assertEqual(pasta_args[pasta_args.index("--dns-forward") + 1], "198.18.0.1")
+        dns_host = pasta_args[pasta_args.index("--dns-host") + 1]
+        self.assertIn(dns_host, _nameservers())
+        resolver = (self.scratch / "resolv.conf").read_text(encoding="utf-8")
+        self.assertEqual(resolver, f"nameserver {pasta_args[pasta_args.index('--dns-forward') + 1]}\n")
         for option in ("-t", "-u", "-T", "-U"):
             index = pasta_args.index(option)
             self.assertEqual(pasta_args[index + 1], "none")
@@ -204,6 +229,56 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(output.read_text(encoding="utf-8").strip(), "initial")
 
+    def test_backend_adds_verified_linked_worktree_metadata_for_direct_policy(self):
+        repo = self.root / "main-direct"
+        worktree = self.root / "worktree-direct"
+        repo.mkdir()
+        subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Inspect Test", "-c",
+                        "user.email=inspect@example.invalid", "commit", "--allow-empty", "-m", "initial"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", "inspect-direct",
+                        str(worktree)], check=True, capture_output=True)
+        policy = Policy([str(self.scratch)], readonly=[str(worktree)], inspect=True)
+        command = Command(["git", "log", "-1"], str(worktree), {"PATH": "/usr/bin:/bin"}, Network.NONE)
+        request = get_backend("bwrap").prepare(policy, command, [str(self.fake)], self.root / "policy.json")
+        payload = json.loads(request.policy_text)
+        metadata = sandbox_policy.git_dirs_of_worktree(worktree / ".git", workspace=str(worktree))
+        self.assertTrue(set(metadata).issubset(set(payload["readonly"])))
+        self.assertTrue(any(str(Path(metadata[-1]) / "config") in path for path in payload["denied"]))
+
+    def test_namespace_routes_block_local_networks_and_limit_dns_exceptions(self):
+        from cli_subagents.sandbox.backends import network
+
+        calls = []
+        def run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            result = type("Result", (), {})()
+            result.stdout = "[]" if "-6" in argv else '[{"gateway":"10.0.2.2"}]'
+            return result
+        with patch("cli_subagents.sandbox.backends.network.shutil.which", return_value="/usr/sbin/nft"):
+            network.install_routes("/usr/sbin/ip", dns=["198.18.0.1"], host_ips=["10.0.2.15"],
+                                    allow_networks=["192.168.69.8/32"], nsenter="/usr/bin/nsenter",
+                                    target_pid=87654, runner=run)
+        route_calls = [argv for argv, kwargs in calls if "route" in argv]
+        self.assertTrue(any("blackhole" in argv and "10.0.0.0/8" in argv for argv in route_calls))
+        self.assertTrue(any("blackhole" in argv and "10.0.2.15/32" in argv for argv in route_calls))
+        self.assertTrue(any("198.18.0.1/32" in argv and "via" in argv for argv in route_calls))
+        self.assertTrue(any("192.168.69.8/32" in argv and "via" in argv for argv in route_calls))
+
+    def test_pasta_dns_address_avoids_host_interface_networks(self):
+        from cli_subagents.sandbox.backends import network
+        result = type("Result", (), {"stdout": '[{"addr_info":[{"local":"198.18.0.5","prefixlen":24}]}]'})()
+        with patch("cli_subagents.sandbox.backends.network.subprocess.run", return_value=result):
+            self.assertEqual(network.pasta_dns_address("/usr/bin/ip"), "198.18.1.1")
+
+    def test_network_isolation_fails_closed_without_namespace_tools(self):
+        from cli_subagents.sandbox.backends import network
+        with patch("cli_subagents.sandbox.backends.network.shutil.which",
+                   side_effect=lambda name: None if name == "nsenter" else f"/usr/bin/{name}"):
+            with self.assertRaisesRegex(PolicyError, "nsenter"):
+                network.require_route_tools()
+
 
 class InspectPlumbingTests(unittest.TestCase):
     def test_access_order_and_config_round_trip(self):
@@ -213,6 +288,10 @@ class InspectPlumbingTests(unittest.TestCase):
         self.assertEqual(access_action.choices, ("read", "inspect", "edit", "full"))
         parsed = _inspect_from({"github_token_file": "/tmp/read-token", "toolchain_paths": ["/opt/tools"]})
         self.assertEqual(str(parsed.github_token_file), "/tmp/read-token")
+        parsed = _inspect_from({"allow_networks": ["192.168.1.12/24"]})
+        self.assertEqual(parsed.allow_networks, ["192.168.1.0/24"])
+        with self.assertRaisesRegex(ValueError, "valid CIDRs"):
+            _inspect_from({"allow_networks": ["not-a-network"]})
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.toml"
             path.write_text('[inspect]\ngithub_token_file = "/tmp/read-token"\n', encoding="utf-8")

@@ -11,6 +11,10 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from cli_subagents.sandbox.backends.network import (SLIRP_DNS_ADDRESS, host_addresses, install_routes,
+                                                    pasta_dns_address, pasta_dns_host, require_route_tools)
+
 
 def _env(source: dict[str, str], home: str, token_file: str) -> dict[str, str]:
     allowed = {}
@@ -95,8 +99,28 @@ def main() -> int:
     if data["network"] == "egress" and not nameservers:
         print("inspect egress could not find a host DNS resolver", file=sys.stderr)
         return 125
+    ip = nsenter = None
+    host_ips: list[str] = []
+    pasta_dns = ""
+    if data["network"] == "egress" and not data.get("share_network"):
+        try:
+            ip, nsenter = require_route_tools()
+            host_ips = host_addresses(ip)
+            if data.get("pasta"):
+                pasta_dns = pasta_dns_address(ip)
+        except Exception as exc:
+            print(f"inspect egress route isolation unavailable: {exc}", file=sys.stderr)
+            return 125
     resolv = scratch / "resolv.conf"
-    dns_addresses = (["10.0.2.3"] if not data.get("pasta") else nameservers)
+    dns_address = pasta_dns if data["network"] == "egress" and data.get("pasta") else SLIRP_DNS_ADDRESS
+    dns_host = ""
+    if data["network"] == "egress" and data.get("pasta"):
+        try:
+            dns_host = pasta_dns_host(nameservers)
+        except Exception as exc:
+            print(f"inspect egress DNS forwarding unavailable: {exc}", file=sys.stderr)
+            return 125
+    dns_addresses = [dns_address]
     resolv.write_text("".join(f"nameserver {item}\n" for item in dns_addresses), encoding="utf-8")
     os.chmod(resolv, 0o600)
     argv = [data["bwrap"], "--unshare-all", "--new-session", "--die-with-parent", "--cap-drop", "ALL",
@@ -143,10 +167,9 @@ def main() -> int:
         if data["network"] == "egress" and not data.get("share_network"):
             pasta = data.get("pasta")
             if pasta:
-                pasta_argv = [pasta, "--quiet", "--no-map-gw", "-t", "none", "-u", "none",
-                              "-T", "none", "-U", "none"]
-                for address in nameservers:
-                    pasta_argv += ["--dns-forward", address]
+                pasta_argv = [pasta, "--quiet", "--config-net", "--no-map-gw", "-t", "none", "-u", "none",
+                              "-T", "none", "-U", "none", "--dns-forward", dns_address,
+                              "--dns-host", dns_host]
                 attached = subprocess.run([*pasta_argv, str(namespace_pid)], stdin=subprocess.DEVNULL,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                           timeout=10, check=False)
@@ -177,6 +200,14 @@ def main() -> int:
                     networker.terminate()
                     return 125
                 os.close(ready_read)
+            try:
+                install_routes(ip, dns=[dns_address], host_ips=host_ips,
+                               allow_networks=data.get("allow_networks", []), nsenter=nsenter,
+                               target_pid=namespace_pid)
+            except Exception as exc:
+                print(f"inspect egress route isolation failed: {exc}", file=sys.stderr)
+                child.terminate()
+                return 125
         os.write(write_fd, b"1")
         os.close(write_fd)
         return child.wait()

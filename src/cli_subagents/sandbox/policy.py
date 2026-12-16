@@ -582,7 +582,8 @@ def command_policy(workspaces: list[str], env: dict[str, str], *,
 
 
 def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, token_file: str = "",
-                   extra_toolchains: list[str] | None = None, network_marker: str = "") -> Policy:
+                   extra_toolchains: list[str] | None = None, network_marker: str = "",
+                   allow_networks: list[str] | None = None) -> Policy:
     """Build inspect's single-scratch policy with explicit read-only grants."""
     from cli_subagents.agy_review.paths import HOME_SECRETS, secret_reason
 
@@ -660,7 +661,8 @@ def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, 
             safe_toolchains.append(value)
     readonly = _unique([*roots, *git_metadata, *safe_toolchains])
     return Policy([writable], readonly=readonly, denied=_unique(denied), inspect=True,
-                  token_file=_real(token_file) if token_file else "", network_marker=network_marker)
+                  token_file=_real(token_file) if token_file else "", network_marker=network_marker,
+                  allow_networks=list(allow_networks or []))
 
 
 def host_environment(env: dict[str, str], workspaces: list[str]) -> dict[str, str]:

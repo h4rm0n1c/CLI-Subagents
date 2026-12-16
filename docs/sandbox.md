@@ -85,7 +85,18 @@ with host-loopback disabled. Pasta's inbound and outbound TCP and UDP automatic
 forwards are all disabled. Abstract Unix sockets are isolated by the network
 namespace. If neither can configure the namespace, the command is denied.
 `proxy` is rejected. DNS uses the configured resolver through the user-mode
-network helper.
+network helper. Before a workload starts, csa installs blackhole routes for
+private, local, link-local, multicast, reserved and host-interface addresses.
+The only default route exception for DNS is pasta's dedicated virtual address
+`198.18.0.1`; pasta intercepts DNS queries there and forwards them to the real
+upstream using `--dns-host`. The host resolver itself is never routable from
+the workload. Slirp4netns uses its built-in DNS address `10.0.2.3`; its host
+alias `10.0.2.2` remains blackholed. These virtual DNS routes preserve
+resolution without opening TCP or other traffic to a LAN resolver or gateway.
+`[inspect].allow_networks` can explicitly re-allow narrow CIDRs; it defaults
+to an empty list. Linux `ip` and `nsenter` are required and missing tools fail
+closed. In Codex's process-level namespace, csa installs the same routes
+before dropping all capabilities and starting Codex.
 
 Claude and OpenCode run their agent process on the host and start each shell
 inside its own bwrap network namespace. Codex runs differently: csa starts the

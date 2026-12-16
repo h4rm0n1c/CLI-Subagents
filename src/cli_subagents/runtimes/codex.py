@@ -411,26 +411,35 @@ def _parent_overrides(job_id: str) -> list[str]:
 
 def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str | None,
                                slirp4netns: str | None, unshare: str | None,
-                               python: str, helper: Path) -> list[str]:
+                               python: str, helper: Path, allow_networks: list[str] | None = None) -> list[str]:
     """Start Codex in a private egress netns before its own command sandbox exists."""
     nameservers = host_nameservers()
     if not nameservers:
         raise RuntimeError("Codex inspect needs a non-loopback host DNS upstream")
-    resolver.write_text("".join(f"nameserver {address}\n" for address in nameservers), encoding="utf-8")
+    from cli_subagents.sandbox.backends.network import (SLIRP_DNS_ADDRESS, host_addresses,
+                                                        pasta_dns_address, pasta_dns_host, require_route_tools)
+    ip, _ = require_route_tools()
+    if pasta:
+        dns_address = pasta_dns_address(ip)
+        dns_host = pasta_dns_host(nameservers)
+    else:
+        dns_address = SLIRP_DNS_ADDRESS
+        dns_host = ""
+    resolver.write_text(f"nameserver {dns_address}\n", encoding="utf-8")
     os.chmod(resolver, 0o600)
-    wrapped = [python, "-I", str(helper), "--resolver", str(resolver), "--", *command]
+    wrapped = [python, "-I", str(helper), "--resolver", str(resolver), "--host-addresses",
+               json.dumps(host_addresses(ip)), "--allow-networks", json.dumps(allow_networks or []), "--", *command]
     if pasta:
         wrapped[3:3] = ["--mount-namespace"]
         network = [pasta, "--foreground", "--config-net", "--no-map-gw", "-t", "none", "-u", "none",
-                   "-T", "none", "-U", "none"]
-        for address in nameservers:
-            network += ["--dns-forward", address]
+                   "-T", "none", "-U", "none", "--dns-forward", dns_address,
+                   "--dns-host", dns_host]
         return [*network, "--", *wrapped]
     if not slirp4netns or not unshare:
         raise RuntimeError("Codex inspect needs pasta or slirp4netns plus unshare")
+    wrapped[3:3] = ["--slirp", slirp4netns]
     return [unshare, "--user", "--map-root-user", "--net", "--mount", "--fork", "--propagation", "private",
-            "--", python, "-I", str(helper), "--resolver", str(resolver), "--slirp", slirp4netns,
-            "--", *command]
+            "--", *wrapped]
 
 
 # Tables Codex writes into each home itself; the account's copy wins over the primary's.
@@ -1039,7 +1048,7 @@ class CodexRuntime:
             filesystem = sandbox_policy.inspect_policy(str(inspect_scratch), [spec.cwd, *spec.add_dirs],
                 dict(os.environ), token_file=str(inspect.github_token_file) if inspect.github_token_file else "",
                 extra_toolchains=[str(path) for path in inspect.toolchain_paths],
-                network_marker=inspect_network_marker)
+                network_marker=inspect_network_marker, allow_networks=inspect.allow_networks)
             write_json(job / "inspect-policy.json", {"policy": filesystem.to_dict(),
                 "backend": spec.sandbox_backend, "token_file": filesystem.token_file})
         argv = [*command, "exec"]
@@ -1106,7 +1115,8 @@ class CodexRuntime:
             networked = codex_inspect_network_argv(
                 argv, jobs_dir() / spec.job_id / "codex-resolv.conf",
                 pasta=find_program("pasta"), slirp4netns=find_program("slirp4netns"),
-                unshare=find_program("unshare"), python=str(Path(os.sys.executable).resolve()), helper=helper)
+                unshare=find_program("unshare"), python=str(Path(os.sys.executable).resolve()), helper=helper,
+                allow_networks=inspect.allow_networks)
             argv = networked
         note = WORKER_NOTE.rstrip("]\n") + WORKER_TOOLS_NOTE + (DELEGATE_NOTE if spec.can_delegate else "") + "]\n\n"
         return Launch(argv=argv, env=env, stdin=note + ("" if spec.resume_session else parent_note(spec.parent, "codex", account.home / "AGENTS.md")) + prompt, session_id=spec.resume_session, warnings=warnings)

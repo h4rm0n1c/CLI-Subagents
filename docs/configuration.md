@@ -409,9 +409,12 @@ On supported Windows, each OpenCode shell command runs inside csa's MXC process 
 [inspect]
 # github_token_file = "/home/me/.config/csa/readonly-github-token"
 # toolchain_paths = ["/home/me/.local/share/pipx/venvs/csa"]
+# allow_networks = ["203.0.113.0/24"]
 ```
 
 `github_token_file` is optional and should contain a restricted read-only GitHub token. csa reads it at shell launch and exposes it only as `GH_TOKEN` inside that bwrap command. Without it, `gh` is unauthenticated. The token file is denied to sandboxed and host file tools. `toolchain_paths` adds read-only directories for tools not found in system paths or the defaults (`~/.rustup`, `~/.cargo/bin`, `~/.local/bin`). Keep these paths narrow and free of credentials.
+
+`allow_networks` optionally re-allows CIDR ranges that inspect otherwise blocks as private, local or special destinations. The default is empty. Use narrow ranges: these exceptions let inspect connect to the listed destinations.
 
 Claude Code main sessions have a separate opt-in mode:
 

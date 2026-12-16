@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+import ipaddress
 import math
 from typing import Any
 
@@ -57,6 +58,7 @@ class Policy:
     token_file: str = ""
     # Non-empty only for Codex jobs launched by csa inside its own egress namespace.
     network_marker: str = ""
+    allow_networks: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -85,6 +87,14 @@ class Policy:
             raise PolicyError("policy token_file must be a path")
         if "network_marker" in data and (not isinstance(data["network_marker"], str) or "\0" in data["network_marker"]):
             raise PolicyError("policy network_marker must be a string")
+        if "allow_networks" in data:
+            if not isinstance(data["allow_networks"], list) or not all(isinstance(v, str) for v in data["allow_networks"]):
+                raise PolicyError("policy allow_networks must be a list of CIDRs")
+            try:
+                for value in data["allow_networks"]:
+                    ipaddress.ip_network(value, strict=False)
+            except ValueError as exc:
+                raise PolicyError("policy allow_networks must contain valid CIDRs") from exc
         return cls(**data)
 
 

@@ -3,7 +3,105 @@
 from __future__ import annotations
 
 import ipaddress
+import json
+import shutil
+import subprocess
 from pathlib import Path
+
+from cli_subagents.sandbox.model import PolicyError
+
+BLOCKED_CIDRS = (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+    "169.254.0.0/16", "127.0.0.0/8", "0.0.0.0/8", "224.0.0.0/4", "240.0.0.0/4",
+    "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+)
+SLIRP_DNS_ADDRESS = "10.0.2.3"
+
+
+def require_route_tools() -> tuple[str, str]:
+    ip, nsenter = shutil.which("ip"), shutil.which("nsenter")
+    if not ip or not nsenter:
+        raise PolicyError("inspect networking requires iproute2 (ip) and util-linux nsenter")
+    return ip, nsenter
+
+
+def host_addresses(ip: str) -> list[str]:
+    try:
+        data = subprocess.run([ip, "-j", "address", "show"], check=True, capture_output=True,
+                              text=True, timeout=5)
+        rows = json.loads(data.stdout)
+        return list(dict.fromkeys(str(ipaddress.ip_interface(item["local"] + "/" + str(item["prefixlen"])).ip)
+                                   for row in rows for item in row.get("addr_info", [])
+                                   if item.get("local")))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        raise PolicyError(f"inspect could not determine host interface addresses: {exc}") from exc
+
+
+def pasta_dns_address(ip: str) -> str:
+    """Pick an unused virtual resolver address from the reserved 198.18/15 range."""
+    try:
+        result = subprocess.run([ip, "-j", "address", "show"], check=True, capture_output=True,
+                                text=True, timeout=5)
+        rows = json.loads(result.stdout)
+        networks = [ipaddress.ip_interface(item["local"] + "/" + str(item["prefixlen"])).network
+                    for row in rows for item in row.get("addr_info", []) if item.get("local")
+                    and ipaddress.ip_address(item["local"]).version == 4]
+        for third in range(0, 2):
+            for fourth in range(1, 255):
+                candidate = ipaddress.ip_address(f"198.18.{third}.{fourth}")
+                if not any(candidate in network for network in networks):
+                    return str(candidate)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        raise PolicyError(f"inspect could not select an unused pasta DNS address: {exc}") from exc
+    raise PolicyError("inspect could not find an unused virtual pasta DNS address in 198.18.0.0/15")
+
+
+def _gateways(ip: str, prefix: list[str], runner=subprocess.run) -> dict[int, str]:
+    result: dict[int, str] = {}
+    for family in (4, 6):
+        try:
+            proc = runner([*prefix, ip, f"-j", f"-{family}", "route", "show", "default"], check=True,
+                          capture_output=True, text=True, timeout=5)
+            routes = json.loads(proc.stdout)
+            gateway = next((route.get("gateway") for route in routes if route.get("gateway")), None)
+            if gateway:
+                result[family] = str(ipaddress.ip_address(gateway))
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+            raise PolicyError(f"inspect could not determine namespace IPv{family} gateway: {exc}") from exc
+    return result
+
+
+def install_routes(ip: str, *, dns: list[str], host_ips: list[str], allow_networks: list[str],
+                   nsenter: str | None = None, target_pid: int | None = None,
+                   runner=subprocess.run) -> None:
+    """Blackhole local/special destinations, then add DNS and explicit CIDR exceptions."""
+    prefix = [nsenter, "--target", str(target_pid), "--user", "--net", "--"] if nsenter else []
+    if nsenter and (not target_pid or target_pid <= 0):
+        raise PolicyError("inspect route setup has no sandbox namespace PID")
+    gateways = _gateways(ip, prefix, runner)
+
+    def route(family: int, *args: str) -> None:
+        try:
+            runner([*prefix, ip, f"-{family}", "route", "replace", *args], check=True,
+                   capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PolicyError(f"inspect could not install IPv{family} isolation route: {exc}") from exc
+
+    blocked = [ipaddress.ip_network(item) for item in BLOCKED_CIDRS]
+    blocked.extend(ipaddress.ip_network(f"{address}/{32 if ipaddress.ip_address(address).version == 4 else 128}")
+                   for address in host_ips)
+    for network in blocked:
+        route(network.version, "blackhole", str(network))
+    exceptions = [ipaddress.ip_address(item) for item in dns]
+    exceptions.extend(ipaddress.ip_network(item, strict=False) for item in allow_networks)
+    for item in exceptions:
+        family = item.version
+        gateway = gateways.get(family)
+        if not gateway:
+            raise PolicyError(f"inspect has no IPv{family} namespace gateway for DNS/network exception {item}")
+        network = (ipaddress.ip_network(f"{item}/{32 if family == 4 else 128}")
+                   if isinstance(item, ipaddress.IPv4Address | ipaddress.IPv6Address) else item)
+        route(family, str(network), "via", gateway)
 
 
 def host_nameservers() -> list[str]:
@@ -27,3 +125,14 @@ def host_nameservers() -> list[str]:
         if result:
             break
     return result
+
+
+def pasta_dns_host(nameservers: list[str]) -> str:
+    """Choose an IPv4 upstream for pasta's private virtual DNS address."""
+    for address in nameservers:
+        try:
+            if ipaddress.ip_address(address).version == 4:
+                return address
+        except ValueError:
+            continue
+    raise PolicyError("inspect pasta networking requires an IPv4 host DNS upstream")

@@ -12,6 +12,7 @@ import sys
 from typing import Any
 
 from cli_subagents.sandbox.model import BackendInfo, BackendRequest, Command, Network, Policy, PolicyError
+from cli_subagents.sandbox.backends.network import require_route_tools
 
 
 def _program(name: str) -> str | None:
@@ -29,6 +30,10 @@ class BwrapBackend:
             return False, "bwrap is missing"
         if not pasta:
             return False, "pasta or slirp4netns is missing for isolated egress networking"
+        try:
+            require_route_tools()
+        except Exception as exc:
+            return False, str(exc)
         try:
             result = subprocess.run([bwrap, "--unshare-user", "--ro-bind", "/", "/", "--", "/bin/true"],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -66,11 +71,32 @@ class BwrapBackend:
         if not scratch.is_dir():
             raise PolicyError("inspect scratch workspace is missing")
         grants = [str(Path(item).resolve()) for item in policy.readonly]
+        from cli_subagents.sandbox.policy import git_dirs_of_worktree
+        metadata = []
+        for grant in grants:
+            marker = Path(grant) / ".git"
+            if marker.is_file():
+                metadata.extend(git_dirs_of_worktree(marker, workspace=grant))
+        grants = list(dict.fromkeys([*grants, *metadata]))
+        denied = list(policy.denied)
+        if metadata:
+            from cli_subagents.agy_review.paths import secret_reason
+            for root in metadata:
+                for folder, dirs, files in os.walk(root, followlinks=False):
+                    for name in list(dirs):
+                        path = str(Path(folder) / name)
+                        if Path(path).is_symlink() or secret_reason(path, [str(Path.home())], trusted=root):
+                            denied.append(path)
+                            dirs.remove(name)
+                    for name in files:
+                        path = str(Path(folder) / name)
+                        if secret_reason(path, [str(Path.home())], trusted=root):
+                            denied.append(path)
         credentials = _secret_paths(policy, grants)
         for item in grants:
             if any(_overlap(item, secret) for secret in credentials):
                 raise PolicyError(f"inspect read grant overlaps a credential path: {item}")
-        denied = list(dict.fromkeys([*credentials, *policy.denied]))
+        denied = list(dict.fromkeys([*credentials, *denied]))
         cwd = str(Path(command.cwd).resolve())
         if not (_inside(cwd, str(scratch)) or any(_inside(cwd, item) for item in grants)):
             raise PolicyError("inspect command cwd is outside scratch and read grants")
@@ -86,6 +112,7 @@ class BwrapBackend:
             "cwd": cwd, "argv": command.argv, "env": host_env,
             "network": command.network.value, "token_file": policy.token_file,
             "share_network": share_network,
+            "allow_networks": policy.allow_networks,
         }
         return BackendRequest([sys.executable, "-I", str(Path(__file__).with_name("bwrap_exec.py")), str(policy_path)],
                              json.dumps(payload))

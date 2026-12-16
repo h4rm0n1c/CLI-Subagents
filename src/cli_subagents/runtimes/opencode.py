@@ -781,7 +781,8 @@ class OpenCodeRuntime:
                     inspect = load_config().inspect
                     grants = sandbox_policy.inspect_policy(str(scratch), [spec.cwd, *spec.add_dirs], sandbox_env,
                         token_file=str(inspect.github_token_file) if inspect.github_token_file else "",
-                        extra_toolchains=[str(path) for path in inspect.toolchain_paths])
+                        extra_toolchains=[str(path) for path in inspect.toolchain_paths],
+                        allow_networks=inspect.allow_networks)
                 else:
                     grants = sandbox_policy.command_policy([spec.cwd, *spec.add_dirs], sandbox_env)
                     grants.readonly.append(str(job / "sandbox-bin"))

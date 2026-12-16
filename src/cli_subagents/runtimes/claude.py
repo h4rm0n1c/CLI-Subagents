@@ -738,7 +738,8 @@ class ClaudeRuntime:
             inspect = load_config().inspect
             filesystem = sandbox_policy.inspect_policy(str(scratch), [spec.cwd, *spec.add_dirs], dict(os.environ),
                 token_file=str(inspect.github_token_file) if inspect.github_token_file else "",
-                extra_toolchains=[str(path) for path in inspect.toolchain_paths])
+                extra_toolchains=[str(path) for path in inspect.toolchain_paths],
+                allow_networks=inspect.allow_networks)
             write_json(job / "inspect-policy.json", {"policy": filesystem.to_dict(), "backend": spec.sandbox_backend,
                                                        "token_file": filesystem.token_file})
             hooks = settings.get("hooks", {})

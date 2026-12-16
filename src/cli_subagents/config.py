@@ -330,6 +330,7 @@ class SandboxSettings:
 class InspectSettings:
     github_token_file: Path | None = None
     toolchain_paths: list[Path] = field(default_factory=list)
+    allow_networks: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -727,8 +728,8 @@ def _sandbox_from(data: Any) -> SandboxSettings:
 def _inspect_from(inspect: Any) -> InspectSettings:
     if inspect is None:
         return InspectSettings()
-    if not isinstance(inspect, dict) or set(inspect) - {"github_token_file", "toolchain_paths"}:
-        raise ValueError("[inspect] accepts github_token_file and toolchain_paths")
+    if not isinstance(inspect, dict) or set(inspect) - {"github_token_file", "toolchain_paths", "allow_networks"}:
+        raise ValueError("[inspect] accepts github_token_file, toolchain_paths and allow_networks")
     token = inspect.get("github_token_file")
     if token is not None and (not isinstance(token, str) or not token.strip() or "\0" in token):
         raise ValueError("[inspect] github_token_file must be a file path")
@@ -739,7 +740,15 @@ def _inspect_from(inspect: Any) -> InspectSettings:
     if not isinstance(toolchains, list) or not all(isinstance(p, str) and p and "\0" not in p and Path(p).is_absolute()
                                                   for p in toolchains):
         raise ValueError("[inspect] toolchain_paths must be a list of absolute paths")
-    return InspectSettings(token_path, [Path(p) for p in toolchains])
+    allow_networks = inspect.get("allow_networks", [])
+    if not isinstance(allow_networks, list) or not all(isinstance(value, str) and value.strip() for value in allow_networks):
+        raise ValueError("[inspect] allow_networks must be a list of CIDR strings")
+    import ipaddress
+    try:
+        normalized_networks = [str(ipaddress.ip_network(value, strict=False)) for value in allow_networks]
+    except ValueError as exc:
+        raise ValueError("[inspect] allow_networks must contain valid CIDRs") from exc
+    return InspectSettings(token_path, [Path(p) for p in toolchains], normalized_networks)
 
 
 def _check_account_homes(runtimes: dict[str, RuntimeConfig], explicit_primaries: set[str]) -> list[str]:
@@ -882,12 +891,14 @@ def dump_config(config: Config) -> str:
                   f"additional_dirs = {_toml_strings(claude.additional_dirs)}",
                   f"timeout_seconds = {claude.timeout_seconds}"]
     inspect = config.inspect
-    if inspect.github_token_file or inspect.toolchain_paths:
+    if inspect.github_token_file or inspect.toolchain_paths or inspect.allow_networks:
         lines += ["", "[inspect]"]
         if inspect.github_token_file:
             lines.append(f"github_token_file = {_toml_value(str(inspect.github_token_file))}")
         if inspect.toolchain_paths:
             lines.append(f"toolchain_paths = {_toml_strings(inspect.toolchain_paths)}")
+        if inspect.allow_networks:
+            lines.append(f"allow_networks = {_toml_strings(inspect.allow_networks)}")
     if config.reviewers is not None:
         lines += ["", "[review]"] + (["reviewers = []"] if not config.reviewers else [])
         lines += _reviewer_lines("review", config.reviewers)
