@@ -378,6 +378,14 @@ class DecisionTests(unittest.TestCase):
             box = sandbox.for_job(SandboxSettings(), self.Sandboxed(), "edit")
             self.assertEqual(box.probe["tier"], "base-container")
 
+    def test_inspect_fails_job_admission_when_bwrap_is_unavailable_by_default(self):
+        for reason in ("bwrap is missing", "pasta is missing", "iproute2 is missing", "nsenter is missing",
+                       "bubblewrap inspect is available on Linux only"):
+            with self.subTest(reason=reason), patch.object(sandbox, "get_backend", return_value=type(
+                    "Backend", (), {"availability": lambda self, why=reason: (False, why)})()):
+                with self.assertRaisesRegex(sandbox.SandboxError, "inspect requires a ready Linux bwrap sandbox"):
+                    sandbox.for_job(SandboxSettings(), self.Plain(), "inspect")
+
     def test_missing_install_and_bad_probe_fail_closed(self):
         with patch.dict(os.environ, {mxc.COMMAND_ENV: ""}), patch.object(mxc, "support", return_value=(True, "ok")):
             missing = Path(tempfile.gettempdir()) / "csa-no-such" / "wxc-exec.exe"

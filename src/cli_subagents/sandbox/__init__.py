@@ -46,6 +46,8 @@ def for_job(settings: SandboxSettings, runtime: Any, access: str, *, backend: st
             raise SandboxError("inspect requires the Linux bwrap sandbox; it cannot be disabled")
         backend = "bwrap"
     status, why = state(settings, backend)
+    if access == "inspect" and status != "on":
+        raise SandboxError(f"inspect requires a ready Linux bwrap sandbox: {why}")
     if status == "off":
         return None
     if status == "unavailable":

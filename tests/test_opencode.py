@@ -261,6 +261,10 @@ console.log(JSON.stringify(invocation));
         self.assertIn(str(fake_home / ".opencode" / "bin"), policy["readonly"])
         self.assertNotIn(str(fake_home / ".opencode" / "bin"), policy["workspaces"])
 
+    def test_inspect_plugin_refuses_missing_sandbox(self):
+        with self.assertRaisesRegex(RuntimeError, "inspect requires an enabled command sandbox backend"):
+            self.runtime._plugin(self.config, self.spec(access="inspect", sandbox=False), None, None, [])
+
     def test_edit_defaults_external_directory_asks_and_add_dirs(self):
         extra = self.root / "extra"
         extra.mkdir()
@@ -566,6 +570,18 @@ class ReviewTests(OpenCodeHome):
 
     def review(self, tool, args):
         return opencode_review.run(json.dumps({"tool": tool, "input": args}).encode(), self.context)
+
+    def test_inspect_shell_requires_sandbox_context(self):
+        self.context_data.update(access="inspect", sandbox=False)
+        self.context_data.pop("command_sandbox", None)
+        write_context(self.context, self.context_data)
+        self.assertEqual(self.review("shell", {"command": "git status"})["decision"], "deny")
+        self.context_data["sandbox"] = True
+        write_context(self.context, self.context_data)
+        self.assertEqual(self.review("shell", {"command": "git status"})["decision"], "deny")
+        self.context_data["command_sandbox"] = {"backend": {"name": "bwrap"}}
+        write_context(self.context, self.context_data)
+        self.assertEqual(self.review("shell", {"command": "git status"})["decision"], "auto_approve")
 
     def test_gate_blocks_denied_command_and_unknown_shell_writes(self):
         self.assertEqual(self.review("shell", {"command": "rm -rf /"})["decision"], "deny")

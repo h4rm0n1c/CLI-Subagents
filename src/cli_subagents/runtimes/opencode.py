@@ -758,6 +758,8 @@ class OpenCodeRuntime:
     def _plugin(self, config: RuntimeConfig, spec: JobSpec, model: str | None, variant: str | None,
                 warnings: list[str], env: dict[str, str] | None = None,
                 read_paths: list[str] | None = None) -> Path:
+        if spec.access == "inspect" and (not spec.sandbox or not spec.sandbox_backend):
+            raise RuntimeError("inspect requires an enabled command sandbox backend")
         job = jobs_dir() / spec.job_id
         folder = job / "opencode-plugin"
         make_private_dir(folder)

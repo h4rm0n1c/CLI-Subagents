@@ -191,7 +191,9 @@ def decide(tool_call: dict[str, Any], payload: dict[str, Any], context: dict[str
     if context.get("access") == "inspect":
         name = str(tool_call.get("name") or "")
         if name in rules.COMMAND_TOOLS:
-            return rules.approve("shell commands are contained by the inspect OS sandbox")
+            if context.get("sandbox") is True and isinstance(context.get("command_sandbox"), dict):
+                return rules.approve("shell commands are contained by the inspect OS sandbox")
+            return rules.deny("inspect shell commands require the csa OS sandbox")
         if name in rules.WRITE_TOOLS:
             return rules.deny("inspect jobs cannot use host file-edit tools")
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
