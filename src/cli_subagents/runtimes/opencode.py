@@ -745,6 +745,10 @@ class OpenCodeRuntime:
         rules = [rule("external_directory", "ask")]
         for folder in (spec.cwd, *spec.add_dirs):
             rules += [rule("external_directory", "allow", Path(folder).resolve().as_posix() + "/*")]
+            if spec.access == "inspect":
+                # OpenCode checks the shell's cwd itself as an external
+                # directory before scanning paths named in the command.
+                rules += [rule("external_directory", "allow", Path(folder).resolve().as_posix())]
         if spec.access == "read":
             rules += [rule(action, "deny") for action in ("edit", "shell", "subagent")]
         elif spec.access == "inspect":
@@ -793,7 +797,10 @@ class OpenCodeRuntime:
                     *sandbox_policy.host_paths(self.find_binary(config) or []),
                     *(path for entry in reviewers for path in sandbox_policy.host_paths(entry.get("command") or [])),
                 ])
-                grants = replace(grants, pinned=sandbox_policy._unique([*grants.pinned, *host_paths]))
+                if spec.access == "inspect":
+                    grants = replace(grants, readonly=sandbox_policy._unique([*grants.readonly, *host_paths]))
+                else:
+                    grants = replace(grants, pinned=sandbox_policy._unique([*grants.pinned, *host_paths]))
                 command_sandbox = {"backend": spec.sandbox_backend or {"name": "mxc", "command": []},
                                    "policy": grants.to_dict(),
                                    "command_path": next((value for key, value in sandbox_env.items() if key.upper() == "PATH"), "")}

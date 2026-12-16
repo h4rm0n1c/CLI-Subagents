@@ -225,13 +225,19 @@ class LaunchTests(OpenCodeHome):
         self.assertEqual(settings["context"], str(plugin.parent / "review-context.json"))
 
     def test_inspect_allows_shell_only_through_the_containment_hook(self):
-        launch = self.launch(access="inspect", sandbox=True,
-                             sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+        fake_home = self.root / "inspect-home"
+        (fake_home / ".opencode" / "bin").mkdir(parents=True)
+        with patch("pathlib.Path.home", return_value=fake_home), \
+                patch.dict(os.environ, {"PATH": str(fake_home / ".opencode" / "bin")}):
+            launch = self.launch(access="inspect", sandbox=True,
+                                 sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
         data, settings = self.plugin_settings(launch)
         effects = {(item["action"], item["resource"]): item["effect"] for item in settings["permissions"]}
         self.assertEqual(effects[("shell", "*")], "allow")
         self.assertEqual(effects[("edit", "*")], "deny")
         self.assertEqual(effects[("subagent", "*")], "deny")
+        self.assertIn({"action": "external_directory", "resource": str(self.project), "effect": "allow"},
+                      settings["permissions"])
         lines = ReviewTests.run_plugin(self, launch, '''
 const ctx = makeContext();
 await plugin.setup(ctx);
@@ -250,6 +256,10 @@ console.log(JSON.stringify(invocation));
         self.assertIn("--request", invocation["command"])
         self.assertIn("/tmp/csa-work", launch.stdin)
         self.assertIn("every other path is read-only", launch.stdin)
+        context = Path(settings["context"])
+        policy = json.loads(context.read_text(encoding="utf-8"))["command_sandbox"]["policy"]
+        self.assertIn(str(fake_home / ".opencode" / "bin"), policy["readonly"])
+        self.assertNotIn(str(fake_home / ".opencode" / "bin"), policy["workspaces"])
 
     def test_edit_defaults_external_directory_asks_and_add_dirs(self):
         extra = self.root / "extra"
