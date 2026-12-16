@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -365,8 +366,16 @@ class CodexJobTests(TempHome):
             self.assertEqual(launch.argv[launch.argv.index(option) + 1], "none")
         self.assertIn("--no-map-gw", launch.argv)
         self.assertIn("--config-net", launch.argv)
+        self.assertIn("/tmp/csa-work", launch.stdin)
+        self.assertIn("every other path is read-only", launch.stdin)
         policy_data = json.loads((job / "inspect-policy.json").read_text(encoding="utf-8"))
         self.assertEqual(policy_data["policy"]["network_marker"], launch.env["CSA_INSPECT_NETNS"])
+        codex_separator = max(index for index, value in enumerate(launch.argv) if value == "--")
+        fake_codex_argv = launch.argv[codex_separator + 1:]
+        result = subprocess.run(fake_codex_argv, input=launch.stdin,
+                                env={**launch.env, "FAKE_CODEX_VALIDATE_INSPECT_MCP": "1"},
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_codex_slirp_fallback_wraps_in_fresh_namespace(self):
         from cli_subagents.runtimes.codex import codex_inspect_network_argv

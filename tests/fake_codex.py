@@ -22,6 +22,20 @@ def emit(event):
 
 def main():
     argv = sys.argv[1:]
+    if os.environ.get("FAKE_CODEX_VALIDATE_INSPECT_MCP") == "1":
+        entries = {}
+        for index, value in enumerate(argv[:-1]):
+            if value != "-c":
+                continue
+            key, separator, _setting = argv[index + 1].partition("=")
+            if not separator or not key.startswith("mcp_servers."):
+                continue
+            parts = key.split(".")
+            if len(parts) >= 3:
+                entries.setdefault(parts[1], set()).add(parts[2])
+        if set(entries) != {"csa_parent"} or not entries["csa_parent"].intersection({"command", "url"}):
+            sys.stderr.write("invalid inspect MCP transport config\n")
+            return 78
     prompt = sys.stdin.read()
     record = os.environ.get("FAKE_CLAUDE_RECORD")
     if record:

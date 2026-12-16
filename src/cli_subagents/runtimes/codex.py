@@ -32,6 +32,7 @@ from cli_subagents import mcp_translate
 from cli_subagents.fsutil import copy_exclusive, file_lock, find_program, is_link, locate_program, make_private_dir, no_window_kwargs, same_path, write_json, write_text
 from cli_subagents.runtimes.base import (
     DELEGATE_NOTE,
+    INSPECT_SCRATCH_NOTE,
     WORKER_TOOLS_NOTE,
     parent_server,
     AUTH,
@@ -397,6 +398,7 @@ def _parent_overrides(job_id: str) -> list[str]:
     prefix = "mcp_servers.csa_parent"
     args = "[" + ", ".join(_toml_literal(item) for item in server["args"]) + "]"
     overrides = [f"{prefix}.command={_toml_literal(server['command'])}", f"{prefix}.args={args}"]
+    overrides.append(f'{prefix}.enabled=true')
     for key, value in server["env"].items():
         overrides.append(f"{prefix}.env.{key}={_toml_literal(value)}")
     # Codex 0.162: Auto still prompts for unannotated MCP tools; Approve bypasses
@@ -1018,7 +1020,7 @@ class CodexRuntime:
 
             delegate_env = {"CLI_SUBAGENTS_DEPTH": str(spec.depth), "CLI_SUBAGENTS_JOB_ID": spec.job_id,
                             "CLI_SUBAGENTS_HOME": str(csa_home())}
-        no_nesting = self_server_overrides(files, delegate_env)
+        no_nesting = [] if spec.access == "inspect" else self_server_overrides(files, delegate_env)
         self._attempt_account, self._attempt_home = account.name, account.home
         resume = bool(spec.resume_session)
         inspect_home = None
@@ -1082,9 +1084,6 @@ class CodexRuntime:
                      "--disable", "code_mode", "-c", "features.hooks=true", "-c",
                      "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=" +
                      _toml_value(hook_command) + ",timeout=15,onFailure=\"block\"}]}]"]
-            for name in configured_server_names(files):
-                if BARE_KEY_RE.fullmatch(name):
-                    argv += ["-c", f"mcp_servers.{name}.enabled=false"]
         elif spec.access == "edit" and config.network_access:
             # Codex's workspace-write sandbox blocks network by default, on Windows (mxc) even
             # local sockets, so test runners such as VSTest hang. Claude edit jobs have network too.
@@ -1118,7 +1117,8 @@ class CodexRuntime:
                 unshare=find_program("unshare"), python=str(Path(os.sys.executable).resolve()), helper=helper,
                 allow_networks=inspect.allow_networks)
             argv = networked
-        note = WORKER_NOTE.rstrip("]\n") + WORKER_TOOLS_NOTE + (DELEGATE_NOTE if spec.can_delegate else "") + "]\n\n"
+        note = WORKER_NOTE.rstrip("]\n") + (INSPECT_SCRATCH_NOTE if spec.access == "inspect" else "") + \
+            WORKER_TOOLS_NOTE + (DELEGATE_NOTE if spec.can_delegate else "") + "]\n\n"
         return Launch(argv=argv, env=env, stdin=note + ("" if spec.resume_session else parent_note(spec.parent, "codex", account.home / "AGENTS.md")) + prompt, session_id=spec.resume_session, warnings=warnings)
 
     def interactive(self, config: RuntimeConfig, account: Account, setup: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
