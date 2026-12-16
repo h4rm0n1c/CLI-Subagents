@@ -21,7 +21,7 @@ from cli_subagents.sandbox.integrations import opencode
 from cli_subagents.sandbox.launcher import execute
 from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError
 from cli_subagents.sandbox import policy as sandbox_policy
-from cli_subagents.sandbox.backends.bwrap_exec import _nameservers, _sandbox_cwd
+from cli_subagents.sandbox.backends.bwrap_exec import _sandbox_cwd, main as bwrap_exec_main
 from cli_subagents.sandbox.integrations.inspect_command import request as inspect_request
 
 FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
@@ -49,23 +49,6 @@ class BwrapBackendTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
-
-    def fake_route_tools(self) -> Path:
-        folder = self.root / "route-tools"
-        folder.mkdir(exist_ok=True)
-        fake_ip = folder / "ip"
-        fake_ip.write_text(f"#!{sys.executable}\nimport json,sys\n"
-                           "if 'address' in sys.argv: print('[{\"addr_info\":[]}]')\n"
-                           "elif 'show' in sys.argv and '-6' in sys.argv: print('[]')\n"
-                           "elif 'show' in sys.argv: print('[{\"gateway\":\"10.0.2.2\"}]')\n",
-                           encoding="utf-8")
-        fake_nsenter = folder / "nsenter"
-        fake_nsenter.write_text(f"#!{sys.executable}\nimport os,sys\n"
-                                "command=sys.argv[sys.argv.index('--')+1:]\n"
-                                "os.execv(command[0], command)\n", encoding="utf-8")
-        fake_ip.chmod(0o755)
-        fake_nsenter.chmod(0o755)
-        return folder
 
     def test_policy_to_argv_and_environment_allowlist(self):
         token = self.root / "readonly-token"
@@ -142,14 +125,22 @@ class BwrapBackendTests(unittest.TestCase):
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
         command = Command(["/bin/true"], str(self.repo), {"PATH": "/usr/bin:/bin"}, Network.EGRESS)
         record = self.root / "pasta.json"
-        route_tools = self.fake_route_tools()
-        with patch.dict(os.environ, {"PATH": str(route_tools) + os.pathsep + os.environ.get("PATH", ""),
-                                    "FAKE_PASTA_RECORD": str(record),
+        policy_path = self.root / "policy.json"
+        with patch.dict(os.environ, {"FAKE_PASTA_RECORD": str(record),
                                     "FAKE_BWRAP_RECORD": str(self.root / "argv.json"),
                                     "FAKE_BWRAP_CHILD_PID": "87654"}), \
              patch("cli_subagents.sandbox.backends.bwrap._program",
-                   side_effect=lambda name: str(self.fake_pasta) if name == "pasta" else None):
-            code = execute(policy, command, {"name": "bwrap", "command": [str(self.fake)]}, self.scratch)
+                   side_effect=lambda name: str(self.fake_pasta) if name == "pasta" else None), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.require_route_tools",
+                   return_value=("/usr/bin/ip", "/usr/bin/nsenter")), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.host_addresses", return_value=["192.0.2.2"]), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.pasta_dns_address", return_value="198.18.0.1"), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._nameservers", return_value=["192.0.2.53"]), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.install_routes"):
+            request = get_backend("bwrap").prepare(policy, command, [str(self.fake)], policy_path)
+            policy_path.write_text(request.policy_text, encoding="utf-8")
+            with patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
+                code = bwrap_exec_main()
         self.assertEqual(code, 0)
         bwrap_args = json.loads((self.root / "argv.json").read_text(encoding="utf-8"))
         pasta_args = json.loads(record.read_text(encoding="utf-8"))
@@ -161,7 +152,7 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertIn("--config-net", pasta_args)
         self.assertEqual(pasta_args[pasta_args.index("--dns-forward") + 1], "198.18.0.1")
         dns_host = pasta_args[pasta_args.index("--dns-host") + 1]
-        self.assertIn(dns_host, _nameservers())
+        self.assertEqual(dns_host, "192.0.2.53")
         resolver = (self.scratch / "resolv.conf").read_text(encoding="utf-8")
         self.assertEqual(resolver, f"nameserver {pasta_args[pasta_args.index('--dns-forward') + 1]}\n")
         for option in ("-t", "-u", "-T", "-U"):
@@ -256,12 +247,9 @@ class BwrapBackendTests(unittest.TestCase):
             result = type("Result", (), {})()
             result.stdout = "[]" if "-6" in argv else '[{"gateway":"10.0.2.2"}]'
             return result
-        with patch("cli_subagents.sandbox.backends.network.shutil.which", return_value="/usr/sbin/nft"):
-            network.install_routes("/usr/sbin/ip", dns=["198.18.0.1"], host_ips=["10.0.2.15"],
-                                    allow_networks=["192.168.69.8/32"], nsenter="/usr/bin/nsenter",
-                                    target_pid=87654, runner=run)
+        network.install_routes("/usr/sbin/ip", dns=["198.18.0.1"], host_ips=["10.0.2.15"],
+                               allow_networks=["192.168.69.8/32"], runner=run)
         route_calls = [argv for argv, kwargs in calls if "route" in argv]
-        self.assertTrue(all("--preserve-credentials" in argv for argv in route_calls))
         self.assertTrue(any("blackhole" in argv and "10.0.0.0/8" in argv for argv in route_calls))
         self.assertTrue(any("blackhole" in argv and "10.0.2.15/32" in argv for argv in route_calls))
         self.assertTrue(any("198.18.0.1/32" in argv and "via" in argv for argv in route_calls))
@@ -282,6 +270,43 @@ class BwrapBackendTests(unittest.TestCase):
                    side_effect=lambda name: None if name == "nsenter" else f"/usr/bin/{name}"):
             with self.assertRaisesRegex(PolicyError, "nsenter"):
                 network.require_route_tools()
+
+    def test_route_nsenter_uses_owner_userns_and_passes_its_fd(self):
+        from cli_subagents.sandbox.backends import network
+
+        nsenter = self.root / "fake-nsenter"
+        record = self.root / "nsenter-calls.jsonl"
+        nsenter.write_text(f"#!{sys.executable}\nimport json,os,sys\n"
+                           "args=sys.argv[1:]\n"
+                           "user=next(arg.split('=',1)[1] for arg in args if arg.startswith('--user='))\n"
+                           "fd=int(user.rsplit('/',1)[1])\n"
+                           "record={'argv':args,'owner_fd_open':os.path.exists(user)}\n"
+                           "with open(os.environ['CSA_NSENTER_RECORD'],'a') as f: f.write(json.dumps(record)+'\\n')\n"
+                           "command=args[args.index('--')+1:]\n"
+                           "if 'show' in command: print('[]' if '-6' in command else '[{\"gateway\":\"10.0.2.2\"}]')\n",
+                           encoding="utf-8")
+        nsenter.chmod(0o755)
+        original_open = os.open
+        net_fd = original_open("/dev/null", os.O_RDONLY)
+        owner_fd = original_open("/dev/null", os.O_RDONLY)
+        def open_namespace(path, flags, *args, **kwargs):
+            if path == f"/proc/{os.getpid()}/ns/net":
+                return net_fd
+            return original_open(path, flags, *args, **kwargs)
+        with patch.dict(os.environ, {"CSA_NSENTER_RECORD": str(record)}), \
+             patch("cli_subagents.sandbox.backends.network.os.open", side_effect=open_namespace), \
+             patch("cli_subagents.sandbox.backends.network.fcntl.ioctl", return_value=owner_fd) as ioctl:
+            network.install_routes("/fake/ip", dns=["198.18.0.1"], host_ips=[], allow_networks=[],
+                                   nsenter=str(nsenter), target_pid=os.getpid())
+        ioctl.assert_called_once_with(net_fd, 0xB701)
+        calls = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(calls)
+        for call in calls:
+            argv = call["argv"]
+            self.assertTrue(any(arg == f"--user=/proc/self/fd/{owner_fd}" for arg in argv))
+            self.assertTrue(any(arg == f"--net=/proc/{os.getpid()}/ns/net" for arg in argv))
+            self.assertIn("--preserve-credentials", argv)
+            self.assertTrue(call["owner_fd_open"])
 
 
 class InspectPlumbingTests(unittest.TestCase):

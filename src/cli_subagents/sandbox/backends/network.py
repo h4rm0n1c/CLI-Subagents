@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import ipaddress
+import fcntl
 import json
+import os
 import shutil
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 from cli_subagents.sandbox.model import PolicyError
@@ -66,12 +69,37 @@ def pasta_dns_address(ip: str) -> str:
     raise PolicyError("inspect could not find an unused virtual pasta DNS address in 198.18.0.0/15")
 
 
-def _gateways(ip: str, prefix: list[str], runner=subprocess.run) -> dict[int, str]:
+@contextmanager
+def _route_namespace(nsenter: str | None, target_pid: int | None):
+    """Build nsenter arguments for the user namespace that owns the target netns."""
+    if not nsenter:
+        yield [], ()
+        return
+    if not target_pid or target_pid <= 0:
+        raise PolicyError("inspect route setup has no sandbox namespace PID")
+    net_fd = None
+    try:
+        net_fd = os.open(f"/proc/{target_pid}/ns/net", os.O_RDONLY)
+        owner_fd = fcntl.ioctl(net_fd, 0xB701)  # NS_GET_USERNS
+    except OSError as exc:
+        raise PolicyError(f"inspect could not enter the sandbox network namespace owner: {exc}") from exc
+    finally:
+        if net_fd is not None:
+            os.close(net_fd)
+    try:
+        prefix = [nsenter, f"--user=/proc/self/fd/{owner_fd}",
+                  f"--net=/proc/{target_pid}/ns/net", "--preserve-credentials", "--"]
+        yield prefix, (owner_fd,)
+    finally:
+        os.close(owner_fd)
+
+
+def _gateways(ip: str, prefix: list[str], runner=subprocess.run, *, pass_fds: tuple[int, ...] = ()) -> dict[int, str]:
     result: dict[int, str] = {}
     for family in (4, 6):
         try:
             proc = runner([*prefix, ip, f"-j", f"-{family}", "route", "show", "default"], check=True,
-                          capture_output=True, text=True, timeout=5)
+                          capture_output=True, text=True, timeout=5, pass_fds=pass_fds)
             routes = json.loads(proc.stdout)
             gateway = next((route.get("gateway") for route in routes if route.get("gateway")), None)
             if gateway:
@@ -85,34 +113,31 @@ def install_routes(ip: str, *, dns: list[str], host_ips: list[str], allow_networ
                    nsenter: str | None = None, target_pid: int | None = None,
                    runner=subprocess.run) -> None:
     """Blackhole local/special destinations, then add DNS and explicit CIDR exceptions."""
-    prefix = ([nsenter, "--target", str(target_pid), "--preserve-credentials", "--user", "--net", "--"]
-              if nsenter else [])
-    if nsenter and (not target_pid or target_pid <= 0):
-        raise PolicyError("inspect route setup has no sandbox namespace PID")
-    gateways = _gateways(ip, prefix, runner)
+    with _route_namespace(nsenter, target_pid) as (prefix, pass_fds):
+        gateways = _gateways(ip, prefix, runner, pass_fds=pass_fds)
 
-    def route(family: int, *args: str) -> None:
-        try:
-            runner([*prefix, ip, f"-{family}", "route", "replace", *args], check=True,
-                   capture_output=True, text=True, timeout=5)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise PolicyError(f"inspect could not install IPv{family} isolation route: {exc}") from exc
+        def route(family: int, *args: str) -> None:
+            try:
+                runner([*prefix, ip, f"-{family}", "route", "replace", *args], check=True,
+                       capture_output=True, text=True, timeout=5, pass_fds=pass_fds)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise PolicyError(f"inspect could not install IPv{family} isolation route: {exc}") from exc
 
-    blocked = [ipaddress.ip_network(item) for item in BLOCKED_CIDRS]
-    blocked.extend(ipaddress.ip_network(f"{address}/{32 if ipaddress.ip_address(address).version == 4 else 128}")
-                   for address in host_ips)
-    for network in blocked:
-        route(network.version, "blackhole", str(network))
-    exceptions = [ipaddress.ip_address(item) for item in dns]
-    exceptions.extend(ipaddress.ip_network(item, strict=False) for item in allow_networks)
-    for item in exceptions:
-        family = item.version
-        gateway = gateways.get(family)
-        if not gateway:
-            raise PolicyError(f"inspect has no IPv{family} namespace gateway for DNS/network exception {item}")
-        network = (ipaddress.ip_network(f"{item}/{32 if family == 4 else 128}")
-                   if isinstance(item, ipaddress.IPv4Address | ipaddress.IPv6Address) else item)
-        route(family, str(network), "via", gateway)
+        blocked = [ipaddress.ip_network(item) for item in BLOCKED_CIDRS]
+        blocked.extend(ipaddress.ip_network(f"{address}/{32 if ipaddress.ip_address(address).version == 4 else 128}")
+                       for address in host_ips)
+        for network in blocked:
+            route(network.version, "blackhole", str(network))
+        exceptions = [ipaddress.ip_address(item) for item in dns]
+        exceptions.extend(ipaddress.ip_network(item, strict=False) for item in allow_networks)
+        for item in exceptions:
+            family = item.version
+            gateway = gateways.get(family)
+            if not gateway:
+                raise PolicyError(f"inspect has no IPv{family} namespace gateway for DNS/network exception {item}")
+            network = (ipaddress.ip_network(f"{item}/{32 if family == 4 else 128}")
+                       if isinstance(item, ipaddress.IPv4Address | ipaddress.IPv6Address) else item)
+            route(family, str(network), "via", gateway)
 
 
 def host_nameservers() -> list[str]:
