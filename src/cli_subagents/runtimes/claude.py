@@ -45,6 +45,7 @@ from cli_subagents.fsutil import (
 )
 from cli_subagents.runtimes.base import (
     DELEGATE_NOTE,
+    INSPECT_SCRATCH_NOTE,
     PARENT_SERVER,
     STATUS_NOTE,
     WORKER_TOOLS_NOTE,
@@ -691,7 +692,9 @@ class ClaudeRuntime:
         argv += [
             "--allowedTools", ",".join(allowed),
             "--append-system-prompt",
-            WORKER_NOTE + (STATUS_NOTE if quiet else "") + WORKER_TOOLS_NOTE + (DELEGATE_NOTE if spec.can_delegate else ""),
+            WORKER_NOTE + (STATUS_NOTE if quiet else "") +
+            (INSPECT_SCRATCH_NOTE if spec.access == "inspect" else "") + WORKER_TOOLS_NOTE +
+            (DELEGATE_NOTE if spec.can_delegate else ""),
         ]
         if spec.resume_session:
             session_id = spec.resume_session

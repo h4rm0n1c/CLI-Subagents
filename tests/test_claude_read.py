@@ -201,3 +201,23 @@ class SettingsTests(TempHome):
             self.assertIn(tool, deny)
             res = claude_read_hook.validate({"tool_name": tool, "tool_input": {"file_path": "x"}, "cwd": str(self.project)})
             self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_inspect_worker_gets_the_writable_scratch_location(self):
+        from cli_subagents.config import load_config
+        from cli_subagents.runtimes.base import JobSpec
+
+        self.write_config(accounts=("a1",))
+        config = load_config().runtime("claude")
+        account = config.find("a1")
+        spec = JobSpec(job_id="inspect-scratch-note", runtime="claude", prompt="inspect",
+                       cwd=str(self.project), access="inspect",
+                       sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+        (self.home / "jobs").mkdir(parents=True, exist_ok=True)
+        (self.home / "jobs" / spec.job_id).mkdir(parents=True, exist_ok=True)
+        runtime = ClaudeRuntime()
+        setup = runtime.prepare(config, account, spec)
+        launch = runtime.launch(config, account, spec, "inspect", setup)
+        note = launch.argv[launch.argv.index("--append-system-prompt") + 1]
+        self.assertIn("/tmp/csa-work", note)
+        self.assertIn("$CSA_SCRATCH", note)
+        self.assertIn("every other path is read-only", note)

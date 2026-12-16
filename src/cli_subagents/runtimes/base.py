@@ -103,6 +103,10 @@ WORKER_TOOLS_NOTE = (
     "notes or early findings, ask_parent only when you truly can't decide something from the task and "
     "the files, and check_parent_messages between major steps to pick up follow-up instructions."
 )
+INSPECT_SCRATCH_NOTE = (
+    " Inspect access: write only in the absolute sandbox path /tmp/csa-work (also available as "
+    "$CSA_SCRATCH); every other path is read-only."
+)
 DELEGATE_NOTE = (
     " You may start helper subagents of your own with the cli-subagents tools (subagent_start, then "
     "subagent_wait and subagent_result) when that clearly helps. Your helpers can't start subagents, and "

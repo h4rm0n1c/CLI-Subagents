@@ -90,6 +90,7 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertIn((next(iter(empty_sources)), str(token)), pairs)
         inner = json.loads(output_path.read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(inner["HOME"], "/tmp/csa-work/home")
+        self.assertEqual(inner["CSA_SCRATCH"], "/tmp/csa-work")
         self.assertEqual(inner["GH_TOKEN"], "restricted-dummy-token")
         for key in hostile:
             if key not in {"PATH", "LANG", "TERM", "GH_TOKEN"}:

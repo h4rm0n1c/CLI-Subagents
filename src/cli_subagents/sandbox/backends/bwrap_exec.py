@@ -24,6 +24,7 @@ def _env(source: dict[str, str], home: str, token_file: str) -> dict[str, str]:
             if not re.search(r"(?:TOKEN|KEY|SECRET|PASSWORD)$", upper):
                 allowed[key] = value
     allowed["HOME"] = home
+    allowed["CSA_SCRATCH"] = "/tmp/csa-work"
     allowed["GIT_CONFIG_GLOBAL"] = "/tmp/csa-work/gitconfig"
     allowed["GIT_CONFIG_NOSYSTEM"] = "1"
     allowed["GH_CONFIG_DIR"] = "/tmp/csa-work/gh"
