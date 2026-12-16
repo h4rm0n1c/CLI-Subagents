@@ -34,7 +34,17 @@ def request(job_id: str, line: str, cwd: str, env: dict[str, str], timeout: floa
         backend = baseline["backend"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise PolicyError("inspect policy is missing or invalid") from exc
-    canonical = str(Path(cwd).resolve())
+    scratch = Path(policy.workspaces[0]).resolve()
+    requested_cwd = Path(cwd)
+    try:
+        relative = requested_cwd.relative_to(Path("/tmp/csa-work"))
+    except ValueError:
+        pass
+    else:
+        # Workers see the stable sandbox path; hooks run on the host and must
+        # translate it back to the job-private scratch before validating it.
+        requested_cwd = scratch / relative
+    canonical = str(requested_cwd.resolve())
     allowed = [*policy.workspaces, *policy.readonly]
     if not any(_inside(canonical, root) for root in allowed):
         raise PolicyError("inspect shell cwd is outside scratch and read-only grants")

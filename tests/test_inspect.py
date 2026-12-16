@@ -384,6 +384,34 @@ class InspectPlumbingTests(unittest.TestCase):
             self.assertEqual(data["command"]["env"]["CSA_INSPECT_NETNS"], "expected-marker")
             self.assertNotIn("GH_TOKEN", data["command"]["env"])
 
+    def test_inspect_request_translates_only_the_sandbox_scratch_cwd(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            job = root / "job"
+            scratch, repo = job / "inspect-scratch", root / "repo"
+            scratch.mkdir(parents=True)
+            (scratch / "sub").mkdir()
+            repo.mkdir()
+            (job / "inspect-policy.json").write_text(json.dumps({
+                "policy": Policy([str(scratch)], readonly=[str(repo)], inspect=True).to_dict(),
+                "backend": {"name": "bwrap", "command": ["/usr/bin/bwrap"]},
+            }), encoding="utf-8")
+            with patch("cli_subagents.sandbox.integrations.inspect_command.jobs_dir", return_value=root):
+                for cwd, expected in (
+                    ("/tmp/csa-work", scratch),
+                    ("/tmp/csa-work/sub", scratch / "sub"),
+                    (str(scratch), scratch),
+                    (str(repo), repo),
+                ):
+                    with self.subTest(cwd=cwd):
+                        wrapped = inspect_request("job", "pwd", cwd, {"PATH": "/bin"}, 10)
+                        request_args = shlex.split(wrapped)
+                        request_path = Path(request_args[request_args.index("--request") + 1])
+                        data = json.loads(request_path.read_text(encoding="utf-8"))
+                        self.assertEqual(data["command"]["cwd"], str(expected))
+                with self.assertRaisesRegex(PolicyError, "outside scratch and read-only"):
+                    inspect_request("job", "pwd", "/tmp/csa-workX", {"PATH": "/bin"}, 10)
+
     def test_opencode_inspect_never_invokes_review_chain(self):
         # Integration policy path and shell preparation are exercised without a reviewer.
         with tempfile.TemporaryDirectory() as folder:
