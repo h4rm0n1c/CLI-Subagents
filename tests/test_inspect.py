@@ -216,9 +216,9 @@ class BwrapBackendTests(unittest.TestCase):
             self.assertEqual(bwrap_exec_main(), 0)
         argv = json.loads((self.root / "shared-argv.json").read_text(encoding="utf-8"))
         bind_pairs = [(argv[index + 1], argv[index + 2]) for index, item in enumerate(argv[:-2]) if item == "--bind"]
-        self.assertIn(("/tmp/csa-work", "/.csa-inspect-scratch-source/scratch"), bind_pairs)
-        self.assertIn(("/.csa-inspect-scratch-source/scratch", "/tmp/csa-work"), bind_pairs)
-        self.assertIn("/.csa-inspect-scratch-source", argv[argv.index("--tmpfs", argv.index("/tmp/csa-work") + 1) + 1:])
+        self.assertIn(("/tmp/csa-work", "/tmp/csa-work"), bind_pairs)
+        self.assertNotIn("/.csa-inspect-scratch-source", argv)
+        self.assertGreater(argv.index("--bind"), argv.index("--tmpfs"))
         mask_source = next(argv[index + 1] for index, item in enumerate(argv[:-2])
                            if item == "--ro-bind" and argv[index + 1].startswith("/tmp/csa-work/.csa/empty-mask-"))
         self.assertTrue(mask_source.startswith("/tmp/csa-work/.csa/empty-mask-"))
