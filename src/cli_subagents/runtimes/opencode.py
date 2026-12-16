@@ -775,7 +775,11 @@ class OpenCodeRuntime:
             # The gate and reviewers are on the host, outside every command grant.
             records = job
             command_sandbox = None
-            host_paths: list[str] = []
+            host_paths = sandbox_policy._unique([
+                *sandbox_policy.host_paths((spec.sandbox_backend or {}).get("command") or []),
+                *sandbox_policy.host_paths(self.find_binary(config) or []),
+                *(path for entry in reviewers for path in sandbox_policy.host_paths(entry.get("command") or [])),
+            ]) if spec.sandbox else []
             if spec.sandbox:
                 from cli_subagents.sandbox import add_shims
                 sandbox_env = add_shims(dict(os.environ), job)
@@ -790,18 +794,11 @@ class OpenCodeRuntime:
                     grants = sandbox_policy.inspect_policy(str(scratch), [spec.cwd, *spec.add_dirs], sandbox_env,
                         token_file=str(inspect.github_token_file) if inspect.github_token_file else "",
                         extra_toolchains=[str(path) for path in inspect.toolchain_paths],
-                        allow_networks=inspect.allow_networks)
+                        allow_networks=inspect.allow_networks, extra_read_roots=host_paths)
                 else:
                     grants = sandbox_policy.command_policy([spec.cwd, *spec.add_dirs], sandbox_env)
                     grants.readonly.append(str(job / "sandbox-bin"))
-                host_paths = sandbox_policy._unique([
-                    *sandbox_policy.host_paths((spec.sandbox_backend or {}).get("command") or []),
-                    *sandbox_policy.host_paths(self.find_binary(config) or []),
-                    *(path for entry in reviewers for path in sandbox_policy.host_paths(entry.get("command") or [])),
-                ])
-                if spec.access == "inspect":
-                    grants = replace(grants, readonly=sandbox_policy._unique([*grants.readonly, *host_paths]))
-                else:
+                if spec.access != "inspect":
                     grants = replace(grants, pinned=sandbox_policy._unique([*grants.pinned, *host_paths]))
                 command_sandbox = {"backend": spec.sandbox_backend or {"name": "mxc", "command": []},
                                    "policy": grants.to_dict(),

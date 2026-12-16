@@ -132,6 +132,14 @@ class BwrapBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyError, "overlaps a credential path"):
             sandbox_policy.inspect_policy(str(self.scratch), [str(custom_codex)], env)
 
+    def test_inspect_extra_read_roots_are_scanned_before_policy_returns(self):
+        custom_codex = self.root / "host-tool-under-credentials"
+        custom_codex.mkdir()
+        with self.assertRaisesRegex(PolicyError, "overlaps a credential path"):
+            sandbox_policy.inspect_policy(str(self.scratch), [str(self.repo)],
+                {"PATH": "/usr/bin:/bin", "CODEX_HOME": str(custom_codex)},
+                extra_read_roots=[str(custom_codex)])
+
     def test_claude_host_file_hook_denies_custom_codex_home(self):
         custom_codex = self.root / "custom-codex"
         custom_codex.mkdir()

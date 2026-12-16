@@ -278,6 +278,15 @@ console.log(JSON.stringify(invocation));
         self.assertIn(str(custom_codex.resolve()), context["secret_paths"])
         self.assertIn(str((xdg / "git" / "credentials").resolve()), context["secret_paths"])
 
+    def test_inspect_checks_host_tool_grants_before_adding_them(self):
+        custom_codex = self.root / "custom-codex"
+        custom_codex.mkdir()
+        with patch.dict(os.environ, {"CODEX_HOME": str(custom_codex)}), \
+             patch("cli_subagents.sandbox.policy.host_paths", return_value=[str(custom_codex)]):
+            with self.assertRaisesRegex(Exception, "overlaps a credential path"):
+                self.launch(access="inspect", sandbox=True,
+                    sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+
     def test_edit_defaults_external_directory_asks_and_add_dirs(self):
         extra = self.root / "extra"
         extra.mkdir()

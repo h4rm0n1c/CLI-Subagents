@@ -613,14 +613,15 @@ def command_policy(workspaces: list[str], env: dict[str, str], *,
 
 def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, token_file: str = "",
                    extra_toolchains: list[str] | None = None, network_marker: str = "",
-                   allow_networks: list[str] | None = None) -> Policy:
+                   allow_networks: list[str] | None = None,
+                   extra_read_roots: list[str] | None = None) -> Policy:
     """Build inspect's single-scratch policy with explicit read-only grants."""
     from cli_subagents.agy_review.paths import secret_reason
 
     writable = _real(scratch)
     if not Path(writable).is_dir():
         raise PolicyError("inspect scratch folder is missing")
-    roots = _unique(_real(value) for value in read_roots)
+    roots = _unique(_real(value) for value in [*read_roots, *(extra_read_roots or [])])
     user_home = Path.home()
     secret_roots = inspect_credential_roots(env, token_file)
     secret_roots.extend(_real(user_home / name) for name in (
@@ -646,9 +647,16 @@ def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, 
     denied = list(secret_roots)
     count = 0
     scanned: set[str] = set()
+    ordinary_roots = {_key(_real(value)) for value in read_roots}
+    system_mounts = tuple(Path(value) for value in ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/opt"))
     for root in [*roots, *git_metadata]:
         if not Path(root).exists():
             raise PolicyError(f"inspect read grant is missing: {root}")
+        if (_key(root) not in ordinary_roots and any(_inside(root, _real(system)) for system in system_mounts)):
+            # These paths are already available read-only through bwrap's base
+            # system mount. Do not recursively scan broad system trees merely
+            # because OpenCode names them as host-tool grants.
+            continue
         identity = _key(_real(root))
         if identity in scanned:
             continue
