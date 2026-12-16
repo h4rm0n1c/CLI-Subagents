@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 
@@ -17,7 +18,17 @@ def main() -> int:
         os.close(fd)
     if "--block-fd" in argv:
         fd = int(argv[argv.index("--block-fd") + 1])
-        os.read(fd, 1)
+        event = os.environ.get("FAKE_BWRAP_BLOCK_EVENT")
+
+        def mark(value):
+            if event:
+                with open(event, "a", encoding="utf-8") as stream:
+                    stream.write(value + "\n")
+
+        if event:
+            signal.signal(signal.SIGTERM, lambda *_: (mark("terminated"), sys.exit(0)))
+        released = os.read(fd, 1)
+        mark("released" if released else "eof")
         os.close(fd)
     record = os.environ.get("FAKE_BWRAP_RECORD")
     if record:

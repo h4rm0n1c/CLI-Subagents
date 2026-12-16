@@ -332,6 +332,27 @@ class BwrapBackendTests(unittest.TestCase):
             index = pasta_args.index(option)
             self.assertEqual(pasta_args[index + 1], "none")
 
+    def test_setup_failure_kills_bwrap_before_block_fd_eof(self):
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
+        command = Command(["/bin/true"], str(self.repo), {"PATH": "/usr/bin:/bin"}, Network.EGRESS)
+        event = self.root / "block-event.txt"
+        policy_path = self.root / "policy.json"
+        with patch.dict(os.environ, {"FAKE_BWRAP_BLOCK_EVENT": str(event), "FAKE_BWRAP_CHILD_PID": "self",
+                                    "FAKE_PASTA_EXIT": "1", "FAKE_PASTA_RECORD": str(self.root / "pasta.json")}), \
+             patch("cli_subagents.sandbox.backends.bwrap._program",
+                   side_effect=lambda name: str(self.fake_pasta) if name == "pasta" else None), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.require_route_tools",
+                   return_value=("/usr/bin/ip", "/usr/bin/nsenter")), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.host_addresses", return_value=[]), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.pasta_dns_address", return_value="198.18.0.1"), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.pasta_dns_host", return_value="192.0.2.53"), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._nameservers", return_value=["192.0.2.53"]):
+            request = get_backend("bwrap").prepare(policy, command, [str(self.fake)], policy_path)
+            policy_path.write_text(request.policy_text, encoding="utf-8")
+            with patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
+                self.assertEqual(bwrap_exec_main(), 125)
+        self.assertEqual(event.read_text(encoding="utf-8").splitlines(), ["terminated"])
+
     def test_scratch_cwd_translation_and_read_grants(self):
         self.assertEqual(_sandbox_cwd(str(self.scratch), self.scratch), "/tmp/csa-work")
         subfolder = self.scratch / "subfolder"

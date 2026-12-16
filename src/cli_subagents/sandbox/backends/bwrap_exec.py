@@ -159,6 +159,26 @@ def _valid_ip(value: str) -> bool:
         return False
 
 
+def _stop_process(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    try:
+        process.terminate()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def main() -> int:
     data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     scratch = Path(data["workspaces"][0])
@@ -263,6 +283,10 @@ def main() -> int:
     read_fd, write_fd = os.pipe()
     info_read, info_write = os.pipe()
     argv += ["--info-fd", str(info_write), "--block-fd", str(read_fd), "--", *data["argv"]]
+    child = None
+    networker = None
+    released = False
+    ready_read = ready_write = None
     try:
         child = subprocess.Popen(argv, pass_fds=(read_fd, info_write))
         os.close(read_fd)
@@ -302,15 +326,15 @@ def main() -> int:
                                                pass_fds=(ready_write,), stdin=subprocess.DEVNULL,
                                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 os.close(ready_write)
+                ready_write = None
                 os.set_blocking(ready_read, False)
                 import select
                 ready, _, _ = select.select([ready_read], [], [], 10)
                 if not ready or not os.read(ready_read, 1):
                     print("slirp4netns could not configure the isolated network namespace", file=sys.stderr)
-                    child.terminate()
-                    networker.terminate()
                     return 125
                 os.close(ready_read)
+                ready_read = None
             try:
                 install_routes(ip, dns=[dns_address], host_ips=host_ips,
                                allow_networks=data.get("allow_networks", []), nsenter=nsenter,
@@ -320,11 +344,23 @@ def main() -> int:
                 child.terminate()
                 return 125
         os.write(write_fd, b"1")
+        released = True
         os.close(write_fd)
+        write_fd = -1
         return child.wait()
+    except Exception as exc:
+        print(f"inspect sandbox setup failed: {exc}", file=sys.stderr)
+        return 125
     finally:
+        # bwrap treats block-fd EOF as permission to continue, so keep the
+        # writer open until a setup-failed workload has been terminated/reaped.
+        if not released:
+            _stop_process(child)
+        _stop_process(networker)
         empty_mask.unlink(missing_ok=True)
-        for fd in (read_fd, write_fd, info_read, info_write):
+        for fd in (read_fd, write_fd, info_read, info_write, ready_read, ready_write):
+            if fd is None or fd < 0:
+                continue
             try:
                 os.close(fd)
             except OSError:
