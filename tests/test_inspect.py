@@ -86,13 +86,15 @@ class BwrapBackendTests(unittest.TestCase):
         # Fixture file and optional token are masked, even beneath a read grant.
         pairs = [(args[index + 1], args[index + 2]) for index, item in enumerate(args[:-2])
                  if item == "--ro-bind"]
-        empty_sources = {source for source, _target in pairs if Path(source).name.startswith(".csa-empty-mask-")}
+        empty_sources = {source for source, _target in pairs if Path(source).name.startswith("empty-mask-")}
         self.assertEqual(len(empty_sources), 1)
         self.assertIn((next(iter(empty_sources)), str(self.secret)), pairs)
         self.assertIn((next(iter(empty_sources)), str(token)), pairs)
         inner = json.loads(output_path.read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual(inner["HOME"], "/tmp/csa-work/home")
+        self.assertEqual(inner["HOME"], "/tmp/csa-work/.csa/home")
         self.assertEqual(inner["CSA_SCRATCH"], "/tmp/csa-work")
+        self.assertEqual(inner["GIT_CONFIG_GLOBAL"], "/tmp/csa-work/.csa/gitconfig")
+        self.assertEqual(inner["GH_CONFIG_DIR"], "/tmp/csa-work/.csa/gh")
         self.assertEqual(inner["GH_TOKEN"], "restricted-dummy-token")
         for key in hostile:
             if key not in {"PATH", "LANG", "TERM", "GH_TOKEN"}:
@@ -139,7 +141,7 @@ class BwrapBackendTests(unittest.TestCase):
                    side_effect=AssertionError("must not read host resolver in shared mode")), \
              patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
             self.assertEqual(bwrap_exec_main(), 0)
-        self.assertEqual((self.scratch / "resolv.conf").read_text(encoding="utf-8"), resolver_text)
+        self.assertEqual((self.scratch / ".csa" / "resolv.conf").read_text(encoding="utf-8"), resolver_text)
 
     def test_pasta_attaches_to_bwrap_child_and_blocks_host_loopback_forwarding(self):
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
@@ -173,7 +175,7 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertEqual(pasta_args[pasta_args.index("--dns-forward") + 1], "198.18.0.1")
         dns_host = pasta_args[pasta_args.index("--dns-host") + 1]
         self.assertEqual(dns_host, "192.0.2.53")
-        resolver = (self.scratch / "resolv.conf").read_text(encoding="utf-8")
+        resolver = (self.scratch / ".csa" / "resolv.conf").read_text(encoding="utf-8")
         self.assertEqual(resolver, f"nameserver {pasta_args[pasta_args.index('--dns-forward') + 1]}\n")
         for option in ("-t", "-u", "-T", "-U"):
             index = pasta_args.index(option)

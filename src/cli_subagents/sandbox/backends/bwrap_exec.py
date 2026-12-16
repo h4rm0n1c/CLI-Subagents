@@ -25,9 +25,9 @@ def _env(source: dict[str, str], home: str, token_file: str) -> dict[str, str]:
                 allowed[key] = value
     allowed["HOME"] = home
     allowed["CSA_SCRATCH"] = "/tmp/csa-work"
-    allowed["GIT_CONFIG_GLOBAL"] = "/tmp/csa-work/gitconfig"
+    allowed["GIT_CONFIG_GLOBAL"] = "/tmp/csa-work/.csa/gitconfig"
     allowed["GIT_CONFIG_NOSYSTEM"] = "1"
-    allowed["GH_CONFIG_DIR"] = "/tmp/csa-work/gh"
+    allowed["GH_CONFIG_DIR"] = "/tmp/csa-work/.csa/gh"
     if token_file:
         allowed["GH_TOKEN"] = Path(token_file).read_text(encoding="utf-8").strip()
     return allowed
@@ -110,12 +110,14 @@ def main() -> int:
     data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     scratch = Path(data["workspaces"][0])
     sandbox_work = "/tmp/csa-work"
-    home = sandbox_work + "/home"
-    os.makedirs(scratch / "home", mode=0o700, exist_ok=True)
-    gitconfig = scratch / "gitconfig"
+    internals = scratch / ".csa"
+    os.makedirs(internals, mode=0o700, exist_ok=True)
+    home = sandbox_work + "/.csa/home"
+    os.makedirs(internals / "home", mode=0o700, exist_ok=True)
+    gitconfig = internals / "gitconfig"
     gitconfig.write_text("[safe]\n\tdirectory = *\n", encoding="utf-8")
     os.chmod(gitconfig, 0o600)
-    os.makedirs(scratch / "gh", mode=0o700, exist_ok=True)
+    os.makedirs(internals / "gh", mode=0o700, exist_ok=True)
     share_network = bool(data.get("share_network"))
     parent_resolver = ""
     if data["network"] == "egress" and share_network:
@@ -142,7 +144,7 @@ def main() -> int:
         except Exception as exc:
             print(f"inspect egress route isolation unavailable: {exc}", file=sys.stderr)
             return 125
-    resolv = scratch / "resolv.conf"
+    resolv = internals / "resolv.conf"
     dns_address = pasta_dns if data["network"] == "egress" and data.get("pasta") and not share_network else SLIRP_DNS_ADDRESS
     dns_host = ""
     if data["network"] == "egress" and data.get("pasta") and not share_network:
@@ -163,7 +165,7 @@ def main() -> int:
             "--tmpfs", str(Path.home()), "--tmpfs", home]
     if data.get("share_network"):
         argv += ["--share-net"]
-    mask_fd, mask_name = tempfile.mkstemp(prefix=".csa-empty-mask-", dir=scratch)
+    mask_fd, mask_name = tempfile.mkstemp(prefix="empty-mask-", dir=internals)
     os.fchmod(mask_fd, 0o400)
     os.close(mask_fd)
     empty_mask = Path(mask_name)
