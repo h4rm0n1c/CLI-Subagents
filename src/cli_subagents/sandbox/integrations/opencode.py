@@ -41,11 +41,7 @@ def prepare(event: dict[str, Any], context_path: Path) -> dict[str, str]:
     # Resolving \\server\share would connect to that server from the host first.
     if network_path(cwd) and not inside_any(os.path.normpath(cwd), base_policy.workspaces):
         raise PolicyError("shell cwd is a network or device path outside the writable workspaces")
-    if base_policy.inspect:
-        # Inspect's one writable root is csa's private per-job scratch folder,
-        # which intentionally lives under csa's otherwise protected home.
-        policy.verify_workspaces(base_policy.readonly)
-    else:
+    if not base_policy.inspect:
         policy.verify_workspaces(base_policy.workspaces, base_policy.workspace_ids)
     cwd = policy._real(cwd)
     allowed_cwds = [*base_policy.workspaces, *(base_policy.readonly if base_policy.inspect else [])]
