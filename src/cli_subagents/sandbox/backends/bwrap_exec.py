@@ -106,23 +106,50 @@ def _shared_resolver() -> str:
     return contents
 
 
+def prepare_scratch(scratch: Path, resolver_source: Path) -> None:
+    """Create immutable launcher support files before a Codex sandbox starts."""
+    internals = scratch / ".csa"
+    internals.mkdir(mode=0o700, exist_ok=True)
+    (internals / "home").mkdir(mode=0o700, exist_ok=True)
+    (internals / "gh").mkdir(mode=0o700, exist_ok=True)
+    gitconfig = internals / "gitconfig"
+    gitconfig.write_text("[safe]\n\tdirectory = *\n", encoding="utf-8")
+    gitconfig.chmod(0o600)
+    resolver_text = resolver_source.read_text(encoding="utf-8")
+    if not any(line.split()[:1] == ["nameserver"] and len(line.split()) > 1
+               and _valid_ip(line.split()[1]) for line in resolver_text.splitlines()):
+        raise RuntimeError("inspect resolver has no valid nameserver")
+    resolver = internals / "resolv.conf"
+    resolver.write_text(resolver_text, encoding="utf-8")
+    resolver.chmod(0o600)
+
+
+def _valid_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
 def main() -> int:
     data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     scratch = Path(data["workspaces"][0])
     sandbox_work = "/tmp/csa-work"
     internals = scratch / ".csa"
-    os.makedirs(internals, mode=0o700, exist_ok=True)
     home = sandbox_work + "/.csa/home"
-    os.makedirs(internals / "home", mode=0o700, exist_ok=True)
     gitconfig = internals / "gitconfig"
-    gitconfig.write_text("[safe]\n\tdirectory = *\n", encoding="utf-8")
-    os.chmod(gitconfig, 0o600)
-    os.makedirs(internals / "gh", mode=0o700, exist_ok=True)
     share_network = bool(data.get("share_network"))
     parent_resolver = ""
     if data["network"] == "egress" and share_network:
         try:
             parent_resolver = _shared_resolver()
+            if not internals.is_dir() or not (internals / "home").is_dir() or not (internals / "gh").is_dir():
+                raise RuntimeError("Codex inspect scratch support directories were not prepared")
+            if not gitconfig.is_file() or not (internals / "resolv.conf").is_file():
+                raise RuntimeError("Codex inspect scratch support files were not prepared")
+            if (internals / "resolv.conf").read_text(encoding="utf-8") != parent_resolver:
+                raise RuntimeError("Codex inspect resolver changed after launch setup")
         except Exception as exc:
             print(f"inspect egress parent DNS unavailable: {exc}", file=sys.stderr)
             return 125
@@ -153,11 +180,14 @@ def main() -> int:
         except Exception as exc:
             print(f"inspect egress DNS forwarding unavailable: {exc}", file=sys.stderr)
             return 125
-    if share_network:
-        resolv.write_text(parent_resolver, encoding="utf-8")
-    else:
+    if not share_network:
+        os.makedirs(internals, mode=0o700, exist_ok=True)
+        os.makedirs(internals / "home", mode=0o700, exist_ok=True)
+        gitconfig.write_text("[safe]\n\tdirectory = *\n", encoding="utf-8")
+        os.chmod(gitconfig, 0o600)
+        os.makedirs(internals / "gh", mode=0o700, exist_ok=True)
         resolv.write_text(f"nameserver {dns_address}\n", encoding="utf-8")
-    os.chmod(resolv, 0o600)
+        os.chmod(resolv, 0o600)
     argv = [data["bwrap"], "--unshare-all", "--new-session", "--die-with-parent", "--cap-drop", "ALL",
             "--ro-bind", "/", "/", "--ro-bind", str(resolv), "/etc/resolv.conf",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
@@ -165,7 +195,8 @@ def main() -> int:
             "--tmpfs", str(Path.home()), "--tmpfs", home]
     if data.get("share_network"):
         argv += ["--share-net"]
-    mask_fd, mask_name = tempfile.mkstemp(prefix="empty-mask-", dir=internals)
+    mask_dir = Path(sandbox_work) / ".csa" if share_network else internals
+    mask_fd, mask_name = tempfile.mkstemp(prefix="empty-mask-", dir=mask_dir)
     os.fchmod(mask_fd, 0o400)
     os.close(mask_fd)
     empty_mask = Path(mask_name)

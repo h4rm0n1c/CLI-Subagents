@@ -78,6 +78,10 @@ Codex denies every local tool except its shell and csa's parent channel. Claude
 and OpenCode host file reads remain available after credential and secret path
 checks. Only the csa parent MCP channel is enabled.
 
+Masked secret files may appear as empty or unreadable placeholders inside a
+granted directory. This is intentional: Git-compatible tools can probe common
+credential paths without receiving the host file contents.
+
 Network `none` leaves the new network namespace without egress. `loopback`
 means the namespace's own loopback and never the host's loopback. `egress` uses
 a fresh network namespace attached by pasta with `--no-map-gw`, or slirp4netns

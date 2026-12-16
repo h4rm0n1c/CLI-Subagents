@@ -23,7 +23,7 @@ from cli_subagents.sandbox import launcher
 from cli_subagents.sandbox.launcher import execute
 from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError, SandboxError
 from cli_subagents.sandbox import policy as sandbox_policy
-from cli_subagents.sandbox.backends.bwrap_exec import _sandbox_cwd, main as bwrap_exec_main
+from cli_subagents.sandbox.backends.bwrap_exec import _sandbox_cwd, main as bwrap_exec_main, prepare_scratch
 from cli_subagents.sandbox.integrations.inspect_command import request as inspect_request
 
 FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
@@ -116,12 +116,31 @@ class BwrapBackendTests(unittest.TestCase):
             backend.prepare(policy, missing, [str(self.fake)], self.root / "policy.json")
         command = Command(["/bin/true"], str(self.repo),
                           {"PATH": "/bin", "CSA_INSPECT_NETNS": "job-marker"}, Network.EGRESS)
+        from cli_subagents.sandbox.backends.bwrap_exec import _shared_resolver
+        resolver_text = _shared_resolver()
+        resolver_source = self.root / "marker-resolv.conf"
+        resolver_source.write_text(resolver_text, encoding="utf-8")
+        prepare_scratch(self.scratch, resolver_source)
+        mask_alias = self.root / "marker-alias" / ".csa"
+        mask_alias.mkdir(parents=True)
+        real_mkstemp = tempfile.mkstemp
+
+        def alias_mkstemp(*, prefix, dir):
+            fd, physical = real_mkstemp(prefix=prefix, dir=mask_alias)
+            return fd, str(Path(dir) / Path(physical).name)
+
         record = self.root / "argv.json"
         pasta_record = self.root / "pasta.json"
+        policy_path = self.root / "marker-policy.json"
+        request = backend.prepare(policy, command, [str(self.fake)], policy_path)
+        policy_path.write_text(request.policy_text, encoding="utf-8")
         with patch.dict(os.environ, {"FAKE_BWRAP_RECORD": str(record), "FAKE_PASTA_RECORD": str(pasta_record)}), \
              patch("cli_subagents.sandbox.backends.bwrap._program",
                    side_effect=lambda name: str(self.fake_pasta) if name == "pasta" else None):
-            code = execute(policy, command, {"name": "bwrap", "command": [str(self.fake)]}, self.scratch)
+            with patch("cli_subagents.sandbox.backends.bwrap_exec._shared_resolver", return_value=resolver_text), \
+                 patch("cli_subagents.sandbox.backends.bwrap_exec.tempfile.mkstemp", side_effect=alias_mkstemp), \
+                 patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
+                code = bwrap_exec_main()
         self.assertEqual(code, 0)
         self.assertIn("--share-net", json.loads(record.read_text(encoding="utf-8")))
         self.assertFalse(pasta_record.exists())
@@ -133,15 +152,68 @@ class BwrapBackendTests(unittest.TestCase):
                           {"PATH": "/usr/bin:/bin", "CSA_INSPECT_NETNS": "job-marker"}, Network.EGRESS)
         policy_path = self.root / "shared-policy.json"
         resolver_text = "# csa virtual resolver\nnameserver 198.18.0.1\noptions timeout:1\n"
+        resolver_source = self.root / "codex-resolv.conf"
+        resolver_source.write_text(resolver_text, encoding="utf-8")
+        prepare_scratch(self.scratch, resolver_source)
+        alias_dir = self.root / "namespace-tmp" / ".csa"
+        alias_dir.mkdir(parents=True)
+        real_mkstemp = tempfile.mkstemp
+
+        def alias_mkstemp(*, prefix, dir):
+            fd, physical = real_mkstemp(prefix=prefix, dir=alias_dir)
+            return fd, str(Path(dir) / Path(physical).name)
+
         request = get_backend("bwrap").prepare(policy, command, [str(self.fake)], policy_path)
         policy_path.write_text(request.policy_text, encoding="utf-8")
         with patch.dict(os.environ, {"FAKE_BWRAP_RECORD": str(self.root / "shared-argv.json")}), \
              patch("cli_subagents.sandbox.backends.bwrap_exec._shared_resolver", return_value=resolver_text), \
              patch("cli_subagents.sandbox.backends.bwrap_exec._nameservers",
                    side_effect=AssertionError("must not read host resolver in shared mode")), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.tempfile.mkstemp", side_effect=alias_mkstemp), \
              patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
             self.assertEqual(bwrap_exec_main(), 0)
         self.assertEqual((self.scratch / ".csa" / "resolv.conf").read_text(encoding="utf-8"), resolver_text)
+
+    def test_shared_codex_launcher_writes_only_through_namespace_scratch_alias(self):
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True,
+                        network_marker="job-marker")
+        command = Command(["/bin/true"], str(self.repo),
+                          {"PATH": "/usr/bin:/bin", "CSA_INSPECT_NETNS": "job-marker"}, Network.EGRESS)
+        resolver_text = "nameserver 198.18.0.1\n"
+        resolver_source = self.root / "codex-resolv.conf"
+        resolver_source.write_text(resolver_text, encoding="utf-8")
+        prepare_scratch(self.scratch, resolver_source)
+        policy_path = self.root / "shared-policy.json"
+        request = get_backend("bwrap").prepare(policy, command, [str(self.fake)], policy_path)
+        policy_path.write_text(request.policy_text, encoding="utf-8")
+        alias_dir = self.root / "namespace-tmp" / ".csa"
+        alias_dir.mkdir(parents=True)
+        real_mkstemp = tempfile.mkstemp
+
+        def alias_mkstemp(*, prefix, dir):
+            self.assertEqual(str(dir), "/tmp/csa-work/.csa")
+            fd, physical = real_mkstemp(prefix=prefix, dir=alias_dir)
+            return fd, str(Path(dir) / Path(physical).name)
+
+        original_write_text = Path.write_text
+
+        def deny_host_scratch_write(path, *args, **kwargs):
+            if self.scratch in path.parents or path == self.scratch:
+                raise OSError(errno.EROFS, "simulated Codex read-only host scratch", str(path))
+            return original_write_text(path, *args, **kwargs)
+
+        with patch.dict(os.environ, {"FAKE_BWRAP_RECORD": str(self.root / "shared-argv.json")}), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._shared_resolver", return_value=resolver_text), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._nameservers",
+                   side_effect=AssertionError("must not read host resolver in shared mode")), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec.tempfile.mkstemp", side_effect=alias_mkstemp), \
+             patch.object(Path, "write_text", deny_host_scratch_write), \
+             patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
+            self.assertEqual(bwrap_exec_main(), 0)
+        argv = json.loads((self.root / "shared-argv.json").read_text(encoding="utf-8"))
+        mask_source = next(argv[index + 1] for index, item in enumerate(argv[:-2])
+                           if item == "--ro-bind" and argv[index + 1].startswith("/tmp/csa-work/.csa/empty-mask-"))
+        self.assertTrue(mask_source.startswith("/tmp/csa-work/.csa/empty-mask-"))
 
     def test_pasta_attaches_to_bwrap_child_and_blocks_host_loopback_forwarding(self):
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
