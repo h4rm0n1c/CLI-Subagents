@@ -125,7 +125,7 @@ class LiveBwrapTests(unittest.TestCase):
         listener = socket.socket()
         listener.bind(("0.0.0.0", 0))
         listener.listen(1)
-        port = listener.getsockname()[1]
+        listener_port = listener.getsockname()[1]
         from cli_subagents.sandbox.backends.network import host_addresses, host_nameservers
         host_ips = [value for value in host_addresses("/usr/bin/ip")
                     if ":" not in value and not value.startswith("127.")]
@@ -161,8 +161,8 @@ class LiveBwrapTests(unittest.TestCase):
                     # Probe every conventional service port even when it is closed on the host;
                     # any open port is also captured above and exercises a real listener.
                     gateway_targets.extend([[host, port] for port in (22, 53, 80, 443)])
-            targets = json.dumps([[host, port] for host in ["127.0.0.1", *host_ips]
-                                  for port in (port,)] + gateway_targets +
+            targets = json.dumps([[host, listener_port] for host in ["127.0.0.1", *host_ips]
+                                  ] + gateway_targets +
                                  [[dns, port] for dns in resolvers for port in (80, 53)])
             probe = ("import json,socket,sys; targets=json.loads(sys.argv[1]); "
                      "dns=next(line.split()[1] for line in open('/etc/resolv.conf') if line.startswith('nameserver ')); "
