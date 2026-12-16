@@ -8,7 +8,7 @@ from pathlib import Path
 import shlex
 import sys
 
-from cli_subagents.sandbox.integrations.inspect import request
+from cli_subagents.sandbox.integrations.inspect_command import request
 
 
 def _deny(reason: str) -> dict:
