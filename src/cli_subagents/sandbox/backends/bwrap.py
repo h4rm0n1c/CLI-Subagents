@@ -54,6 +54,12 @@ class BwrapBackend:
             raise PolicyError("bwrap proxy networking is not implemented")
         if not policy.inspect:
             raise PolicyError("bwrap backend is reserved for inspect jobs")
+        marker = command.env.get("CSA_INSPECT_NETNS", "")
+        if policy.network_marker and marker != policy.network_marker:
+            raise PolicyError("Codex inspect sandbox is missing its csa isolated-network marker")
+        share_network = bool(policy.network_marker)
+        if share_network and command.network != Network.EGRESS:
+            raise PolicyError("Codex's isolated network marker is only valid for egress commands")
         if len(policy.workspaces) != 1:
             raise PolicyError("inspect requires one private scratch workspace")
         scratch = Path(policy.workspaces[0]).resolve()
@@ -79,6 +85,7 @@ class BwrapBackend:
             "workspaces": [str(scratch)], "readonly": grants, "denied": denied,
             "cwd": cwd, "argv": command.argv, "env": host_env,
             "network": command.network.value, "token_file": policy.token_file,
+            "share_network": share_network,
         }
         return BackendRequest([sys.executable, "-I", str(Path(__file__).with_name("bwrap_exec.py")), str(policy_path)],
                              json.dumps(payload))

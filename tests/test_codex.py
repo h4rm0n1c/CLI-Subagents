@@ -347,8 +347,11 @@ class CodexJobTests(TempHome):
 
         job = jobs_dir() / "inspect-hook-test"
         job.mkdir(parents=True, exist_ok=True)
-        launch = self.launch_direct(access="inspect", job_id="inspect-hook-test",
-                                    sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+        with patch("cli_subagents.runtimes.codex.find_program",
+                   side_effect=lambda name: {"pasta": "/fake/pasta", "slirp4netns": "/fake/slirp4netns",
+                                             "unshare": "/fake/unshare"}.get(name)):
+            launch = self.launch_direct(access="inspect", job_id="inspect-hook-test",
+                                        sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
         self.assertEqual(launch.env["CODEX_HOME"], str(job / "codex-home"))
         overrides = [launch.argv[index + 1] for index, item in enumerate(launch.argv[:-1]) if item == "-c"]
         hook_override = next(value for value in overrides if value.startswith("hooks.PreToolUse="))
@@ -357,6 +360,26 @@ class CodexJobTests(TempHome):
         self.assertIn("--dangerously-bypass-hook-trust", launch.argv)
         self.assertIn("sandbox_workspace_write.network_access=true", launch.argv)
         self.assertNotIn("mcp_servers.cli-subagents.enabled=true", launch.argv)
+        self.assertEqual(launch.argv[0], "/fake/pasta")
+        for option in ("-t", "-u", "-T", "-U"):
+            self.assertEqual(launch.argv[launch.argv.index(option) + 1], "none")
+        self.assertIn("--no-map-gw", launch.argv)
+        self.assertIn("--config-net", launch.argv)
+        policy_data = json.loads((job / "inspect-policy.json").read_text(encoding="utf-8"))
+        self.assertEqual(policy_data["policy"]["network_marker"], launch.env["CSA_INSPECT_NETNS"])
+
+    def test_codex_slirp_fallback_wraps_in_fresh_namespace(self):
+        from cli_subagents.runtimes.codex import codex_inspect_network_argv
+
+        resolver = self.root / "resolver.conf"
+        with patch("cli_subagents.runtimes.codex.host_nameservers", return_value=["192.0.2.53"]):
+            argv = codex_inspect_network_argv(["/codex", "exec"], resolver, pasta=None,
+                slirp4netns="/fake/slirp4netns", unshare="/fake/unshare", python="/python",
+                helper=Path("/helper.py"))
+        self.assertEqual(argv[:8], ["/fake/unshare", "--user", "--map-root-user", "--net", "--mount",
+                                     "--fork", "--propagation", "private"])
+        self.assertIn("/fake/slirp4netns", argv)
+        self.assertEqual(resolver.read_text(encoding="utf-8"), "nameserver 192.0.2.53\n")
 
     def write_config_to(self, primary: Path, home: Path, report: dict) -> None:
         CodexRuntime()._write_config(primary, home, report)

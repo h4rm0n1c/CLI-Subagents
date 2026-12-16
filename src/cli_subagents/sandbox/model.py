@@ -55,6 +55,8 @@ class Policy:
     # The investigated checkout itself is normally one of those grants.
     inspect: bool = False
     token_file: str = ""
+    # Non-empty only for Codex jobs launched by csa inside its own egress namespace.
+    network_marker: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -64,7 +66,7 @@ class Policy:
         if not isinstance(data, dict) or set(data) - set(cls.__dataclass_fields__):
             raise PolicyError("unknown filesystem policy fields")
         for key, values in data.items():
-            if key in ("inspect", "token_file"):
+            if key in ("inspect", "token_file", "network_marker"):
                 continue
             if key == "workspace_ids":
                 if not isinstance(values, dict) or not all(
@@ -81,6 +83,8 @@ class Policy:
             raise PolicyError("policy inspect must be a boolean")
         if "token_file" in data and (not isinstance(data["token_file"], str) or "\0" in data["token_file"]):
             raise PolicyError("policy token_file must be a path")
+        if "network_marker" in data and (not isinstance(data["network_marker"], str) or "\0" in data["network_marker"]):
+            raise PolicyError("policy network_marker must be a string")
         return cls(**data)
 
 

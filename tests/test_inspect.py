@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import unittest
+import subprocess
 from unittest.mock import patch
 
 from cli_subagents.config import _inspect_from, load_config
@@ -19,8 +21,11 @@ from cli_subagents.sandbox.integrations import opencode
 from cli_subagents.sandbox.launcher import execute
 from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError
 from cli_subagents.sandbox import policy as sandbox_policy
+from cli_subagents.sandbox.backends.bwrap_exec import _sandbox_cwd
+from cli_subagents.sandbox.integrations.inspect_command import request as inspect_request
 
 FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
+FAKE_PASTA = Path(__file__).with_name("fake_pasta.py")
 
 
 class BwrapBackendTests(unittest.TestCase):
@@ -37,6 +42,10 @@ class BwrapBackendTests(unittest.TestCase):
         self.fake.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE_BWRAP)!r}, run_name='__main__')\n",
                              encoding="utf-8")
         self.fake.chmod(0o755)
+        self.fake_pasta = self.root / "fake-pasta"
+        self.fake_pasta.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE_PASTA)!r}, run_name='__main__')\n",
+                                   encoding="utf-8")
+        self.fake_pasta.chmod(0o755)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -93,6 +102,52 @@ class BwrapBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyError, "overlaps a credential path"):
             backend.prepare(policy, command, [str(self.fake)], self.root / "policy.json")
 
+    def test_shared_codex_network_requires_the_matching_marker(self):
+        backend = get_backend("bwrap")
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True,
+                        network_marker="job-marker")
+        missing = Command(["/bin/true"], str(self.repo), {"PATH": "/bin"}, Network.EGRESS)
+        with self.assertRaisesRegex(PolicyError, "missing its csa isolated-network marker"):
+            backend.prepare(policy, missing, [str(self.fake)], self.root / "policy.json")
+        command = Command(["/bin/true"], str(self.repo),
+                          {"PATH": "/bin", "CSA_INSPECT_NETNS": "job-marker"}, Network.EGRESS)
+        record = self.root / "argv.json"
+        pasta_record = self.root / "pasta.json"
+        with patch.dict(os.environ, {"FAKE_BWRAP_RECORD": str(record), "FAKE_PASTA_RECORD": str(pasta_record)}), \
+             patch("cli_subagents.sandbox.backends.bwrap._program",
+                   side_effect=lambda name: str(self.fake_pasta) if name == "pasta" else None):
+            code = execute(policy, command, {"name": "bwrap", "command": [str(self.fake)]}, self.scratch)
+        self.assertEqual(code, 0)
+        self.assertIn("--share-net", json.loads(record.read_text(encoding="utf-8")))
+        self.assertFalse(pasta_record.exists())
+
+    def test_pasta_attaches_to_bwrap_child_and_blocks_host_loopback_forwarding(self):
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
+        command = Command(["/bin/true"], str(self.repo), {"PATH": "/usr/bin:/bin"}, Network.EGRESS)
+        record = self.root / "pasta.json"
+        with patch.dict(os.environ, {"FAKE_PASTA_RECORD": str(record),
+                                    "FAKE_BWRAP_RECORD": str(self.root / "argv.json")}), \
+             patch("cli_subagents.sandbox.backends.bwrap._program",
+                   side_effect=lambda name: str(self.fake_pasta) if name == "pasta" else None):
+            code = execute(policy, command, {"name": "bwrap", "command": [str(self.fake)]}, self.scratch)
+        self.assertEqual(code, 0)
+        bwrap_args = json.loads((self.root / "argv.json").read_text(encoding="utf-8"))
+        pasta_args = json.loads(record.read_text(encoding="utf-8"))
+        namespace_pid = int(pasta_args[-1])
+        self.assertIn("--info-fd", bwrap_args)
+        self.assertIn("--block-fd", bwrap_args)
+        self.assertNotEqual(namespace_pid, 0)
+        self.assertIn("--no-map-gw", pasta_args)
+        for option in ("-t", "-u", "-T", "-U"):
+            index = pasta_args.index(option)
+            self.assertEqual(pasta_args[index + 1], "none")
+
+    def test_scratch_cwd_translation_and_read_grants(self):
+        self.assertEqual(_sandbox_cwd(str(self.scratch), self.scratch), "/tmp/csa-work")
+        subfolder = self.scratch / "subfolder"
+        self.assertEqual(_sandbox_cwd(str(subfolder), self.scratch), "/tmp/csa-work/subfolder")
+        self.assertEqual(_sandbox_cwd(str(self.repo), self.scratch), str(self.repo))
+
     def test_fail_closed_missing_tools_platform_and_proxy(self):
         backend = get_backend("bwrap")
         with patch("cli_subagents.sandbox.backends.bwrap._program", return_value=None):
@@ -121,6 +176,32 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((self.scratch / "ok").exists())
         self.assertFalse(outside.exists())
+
+    def test_linked_worktree_git_metadata_is_granted_read_only_and_git_works(self):
+        repo = self.root / "main"
+        worktree = self.root / "worktree"
+        repo.mkdir()
+        subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Inspect Test", "-c",
+                        "user.email=inspect@example.invalid", "commit", "--allow-empty", "-m", "initial"],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", "inspect-worktree",
+                        str(worktree)], check=True, capture_output=True)
+        policy = sandbox_policy.inspect_policy(str(self.scratch), [str(worktree)], dict(os.environ))
+        marker = worktree / ".git"
+        metadata = sandbox_policy.git_dirs_of_worktree(marker, workspace=str(worktree))
+        self.assertEqual(len(metadata), 2)
+        self.assertTrue(set(metadata).issubset(set(policy.readonly)))
+        self.assertTrue(any(str(Path(metadata[-1]) / "config") in item for item in policy.denied))
+        if not sys.platform.startswith("linux") or not Path("/usr/bin/bwrap").exists():
+            self.skipTest("Linux bwrap is unavailable")
+        command = Command(["git", "log", "-1", "--format=%s"], str(worktree),
+                          {"PATH": "/usr/bin:/bin"}, Network.NONE, 10)
+        output = self.root / "worktree-output.txt"
+        with output.open("w+b") as stdout, patch("sys.stdout", stdout):
+            code = execute(policy, command, {"name": "bwrap", "command": ["/usr/bin/bwrap"]}, self.scratch)
+        self.assertEqual(code, 0)
+        self.assertEqual(output.read_text(encoding="utf-8").strip(), "initial")
 
 
 class InspectPlumbingTests(unittest.TestCase):
@@ -170,6 +251,28 @@ class InspectPlumbingTests(unittest.TestCase):
         request.assert_called_once()
         self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["command"], "wrapped")
         self.assertEqual(codex_inspect_hook.handle({"tool_name": "Read", "tool_input": {}}, "job")["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_codex_inspect_request_requires_and_preserves_only_its_marker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            job = root / "job"
+            job.mkdir()
+            scratch, repo = job / "scratch", root / "repo"
+            scratch.mkdir()
+            repo.mkdir()
+            policy = Policy([str(scratch)], readonly=[str(repo)], inspect=True, network_marker="expected-marker")
+            (job / "inspect-policy.json").write_text(json.dumps({"policy": policy.to_dict(), "backend": {
+                "name": "bwrap", "command": ["/usr/bin/bwrap"]}}), encoding="utf-8")
+            with patch("cli_subagents.sandbox.integrations.inspect_command.jobs_dir", return_value=root):
+                with self.assertRaisesRegex(PolicyError, "missing its csa isolated-network marker"):
+                    inspect_request("job", "git status", str(repo), {"PATH": "/bin"}, 10)
+                wrapped = inspect_request("job", "git status", str(repo),
+                    {"PATH": "/bin", "CSA_INSPECT_NETNS": "expected-marker", "GH_TOKEN": "hostile"}, 10)
+            request_args = shlex.split(wrapped)
+            request_path = Path(request_args[request_args.index("--request") + 1])
+            data = json.loads(request_path.read_text(encoding="utf-8"))
+            self.assertEqual(data["command"]["env"]["CSA_INSPECT_NETNS"], "expected-marker")
+            self.assertNotIn("GH_TOKEN", data["command"]["env"])
 
     def test_opencode_inspect_never_invokes_review_chain(self):
         # Integration policy path and shell preparation are exercised without a reviewer.

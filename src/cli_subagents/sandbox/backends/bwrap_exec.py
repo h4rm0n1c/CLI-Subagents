@@ -36,6 +36,17 @@ def _parents(argv: list[str], path: str) -> None:
         argv += ["--dir", current]
 
 
+def _sandbox_cwd(cwd: str, scratch: Path) -> str:
+    """Translate cwd only when it is in the scratch workspace; read grants stay host paths."""
+    target = Path(cwd).resolve()
+    root = scratch.resolve()
+    try:
+        relative = target.relative_to(root)
+    except ValueError:
+        return str(target)
+    return str(Path("/tmp/csa-work") / relative)
+
+
 def _nameservers() -> list[str]:
     candidates = [Path("/etc/resolv.conf")]
     addresses = []
@@ -93,6 +104,8 @@ def main() -> int:
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
             "--dir", sandbox_work, "--bind", str(scratch), sandbox_work,
             "--tmpfs", str(Path.home()), "--tmpfs", home]
+    if data.get("share_network"):
+        argv += ["--share-net"]
     mask_fd, mask_name = tempfile.mkstemp(prefix=".csa-empty-mask-", dir=scratch)
     os.fchmod(mask_fd, 0o400)
     os.close(mask_fd)
@@ -105,9 +118,7 @@ def main() -> int:
             continue
         _parents(argv, path)
         argv += (["--tmpfs", path] if os.path.isdir(path) else ["--ro-bind", str(empty_mask), path])
-    cwd = data["cwd"]
-    if cwd == str(scratch) or str(scratch) in Path(cwd).parents:
-        cwd = sandbox_work + str(Path(cwd).relative_to(scratch))
+    cwd = _sandbox_cwd(data["cwd"], scratch)
     argv += ["--chdir", cwd, "--clearenv"]
     env = _env(data["env"], home, data["token_file"])
     for key, value in env.items():
@@ -115,21 +126,28 @@ def main() -> int:
     # A private pipe delays the command until pasta has attached to the fresh net
     # namespace. The command itself never sees the host's inherited environment.
     read_fd, write_fd = os.pipe()
-    if read_fd != 3:
-        os.dup2(read_fd, 3)
-        os.close(read_fd)
-        read_fd = 3
-    argv += ["--block-fd", "3", "--", *data["argv"]]
+    info_read, info_write = os.pipe()
+    argv += ["--info-fd", str(info_write), "--block-fd", str(read_fd), "--", *data["argv"]]
     try:
-        child = subprocess.Popen(argv, pass_fds=(read_fd,))
+        child = subprocess.Popen(argv, pass_fds=(read_fd, info_write))
         os.close(read_fd)
-        if data["network"] == "egress":
+        os.close(info_write)
+        info_write = -1
+        with os.fdopen(info_read, "r", encoding="utf-8") as info_pipe:
+            info = json.load(info_pipe)
+        namespace_pid = info.get("child-pid") if isinstance(info, dict) else None
+        if not isinstance(namespace_pid, int) or namespace_pid <= 0:
+            print("bwrap did not report its sandbox child PID", file=sys.stderr)
+            child.terminate()
+            return 125
+        if data["network"] == "egress" and not data.get("share_network"):
             pasta = data.get("pasta")
             if pasta:
-                pasta_argv = [pasta, "--quiet", "--no-map-gw"]
+                pasta_argv = [pasta, "--quiet", "--no-map-gw", "-t", "none", "-u", "none",
+                              "-T", "none", "-U", "none"]
                 for address in nameservers:
                     pasta_argv += ["--dns-forward", address]
-                attached = subprocess.run([*pasta_argv, str(child.pid)], stdin=subprocess.DEVNULL,
+                attached = subprocess.run([*pasta_argv, str(namespace_pid)], stdin=subprocess.DEVNULL,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                           timeout=10, check=False)
                 if attached.returncode:
@@ -146,7 +164,7 @@ def main() -> int:
                     return 125
                 ready_read, ready_write = os.pipe()
                 networker = subprocess.Popen([slirp, "--configure", "--disable-host-loopback", "--enable-sandbox",
-                                               "--ready-fd", str(ready_write), str(child.pid), "tap0"],
+                                               "--ready-fd", str(ready_write), str(namespace_pid), "tap0"],
                                                pass_fds=(ready_write,), stdin=subprocess.DEVNULL,
                                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 os.close(ready_write)
@@ -164,7 +182,7 @@ def main() -> int:
         return child.wait()
     finally:
         empty_mask.unlink(missing_ok=True)
-        for fd in (read_fd, write_fd):
+        for fd in (read_fd, write_fd, info_read, info_write):
             try:
                 os.close(fd)
             except OSError:

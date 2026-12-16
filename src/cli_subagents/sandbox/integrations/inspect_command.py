@@ -38,7 +38,12 @@ def request(job_id: str, line: str, cwd: str, env: dict[str, str], timeout: floa
     allowed = [*policy.workspaces, *policy.readonly]
     if not any(_inside(canonical, root) for root in allowed):
         raise PolicyError("inspect shell cwd is outside scratch and read-only grants")
-    command = Command(["/bin/sh", "-lc", line], canonical, safe_environment(env), Network.EGRESS, timeout)
+    allowed_env = safe_environment(env)
+    if policy.network_marker:
+        if env.get("CSA_INSPECT_NETNS") != policy.network_marker:
+            raise PolicyError("Codex inspect shell is missing its csa isolated-network marker")
+        allowed_env["CSA_INSPECT_NETNS"] = policy.network_marker
+    command = Command(["/bin/sh", "-lc", line], canonical, allowed_env, Network.EGRESS, timeout)
     make_private_dir(folder)
     path = folder / ("inspect-command-" + secrets.token_hex(16) + ".json")
     write_json(path, {"version": 1, "policy": policy.to_dict(), "command": command.to_dict(), "backend": backend})

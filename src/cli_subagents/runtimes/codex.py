@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import subprocess
 import tomllib
@@ -46,6 +47,7 @@ from cli_subagents.runtimes.base import (
     effective_proxy,
     env_fingerprint,
 )
+from cli_subagents.sandbox.backends.network import host_nameservers
 
 SYNC_PLAN = sync.SyncPlan(folders=("skills", "plugins"), files=("AGENTS.md",))  # entries linked, file hard-linked
 FILE_AUTH = "cli_auth_credentials_store=file"
@@ -405,6 +407,30 @@ def _parent_overrides(job_id: str) -> list[str]:
     for name in ("message_parent", "ask_parent", "check_parent_messages"):
         overrides.append(f'{prefix}.tools.{name}.approval_mode="approve"')
     return [part for override in overrides for part in ("-c", override)]
+
+
+def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str | None,
+                               slirp4netns: str | None, unshare: str | None,
+                               python: str, helper: Path) -> list[str]:
+    """Start Codex in a private egress netns before its own command sandbox exists."""
+    nameservers = host_nameservers()
+    if not nameservers:
+        raise RuntimeError("Codex inspect needs a non-loopback host DNS upstream")
+    resolver.write_text("".join(f"nameserver {address}\n" for address in nameservers), encoding="utf-8")
+    os.chmod(resolver, 0o600)
+    wrapped = [python, "-I", str(helper), "--resolver", str(resolver), "--", *command]
+    if pasta:
+        wrapped[3:3] = ["--mount-namespace"]
+        network = [pasta, "--foreground", "--config-net", "--no-map-gw", "-t", "none", "-u", "none",
+                   "-T", "none", "-U", "none"]
+        for address in nameservers:
+            network += ["--dns-forward", address]
+        return [*network, "--", *wrapped]
+    if not slirp4netns or not unshare:
+        raise RuntimeError("Codex inspect needs pasta or slirp4netns plus unshare")
+    return [unshare, "--user", "--map-root-user", "--net", "--mount", "--fork", "--propagation", "private",
+            "--", python, "-I", str(helper), "--resolver", str(resolver), "--slirp", slirp4netns,
+            "--", *command]
 
 
 # Tables Codex writes into each home itself; the account's copy wins over the primary's.
@@ -988,6 +1014,7 @@ class CodexRuntime:
         resume = bool(spec.resume_session)
         inspect_home = None
         inspect_scratch = None
+        inspect_network_marker = None
         if spec.access == "inspect":
             if not spec.sandbox_backend or spec.sandbox_backend.get("name") != "bwrap":
                 raise RuntimeError("inspect requires the Linux bwrap backend")
@@ -996,6 +1023,7 @@ class CodexRuntime:
             job = jobs_dir() / spec.job_id
             inspect_home = job / "codex-home"
             inspect_scratch = job / "inspect-scratch"
+            inspect_network_marker = secrets.token_hex(24)
             make_private_dir(inspect_home)
             inspect_scratch.mkdir(mode=0o700, exist_ok=True)
             # Only the host Codex process receives the account login. Shells are
@@ -1010,7 +1038,8 @@ class CodexRuntime:
             from cli_subagents.sandbox import policy as sandbox_policy
             filesystem = sandbox_policy.inspect_policy(str(inspect_scratch), [spec.cwd, *spec.add_dirs],
                 dict(os.environ), token_file=str(inspect.github_token_file) if inspect.github_token_file else "",
-                extra_toolchains=[str(path) for path in inspect.toolchain_paths])
+                extra_toolchains=[str(path) for path in inspect.toolchain_paths],
+                network_marker=inspect_network_marker)
             write_json(job / "inspect-policy.json", {"policy": filesystem.to_dict(),
                 "backend": spec.sandbox_backend, "token_file": filesystem.token_file})
         argv = [*command, "exec"]
@@ -1061,6 +1090,7 @@ class CodexRuntime:
         env = self.account_env(config, account)
         if inspect_home is not None:
             env["CODEX_HOME"] = str(inspect_home)
+            env["CSA_INSPECT_NETNS"] = inspect_network_marker
         warnings: list[str] = []
         shared = parent_mcp(config, spec, files, env) if spec.access != "inspect" else None
         if shared:
@@ -1071,6 +1101,13 @@ class CodexRuntime:
 
         env["CLI_SUBAGENTS_DEPTH"] = str(spec.depth)
         env["CLI_SUBAGENTS_JOB_ID"] = spec.job_id
+        if spec.access == "inspect":
+            helper = Path(__file__).resolve().parents[1] / "sandbox" / "backends" / "codex_netns.py"
+            networked = codex_inspect_network_argv(
+                argv, jobs_dir() / spec.job_id / "codex-resolv.conf",
+                pasta=find_program("pasta"), slirp4netns=find_program("slirp4netns"),
+                unshare=find_program("unshare"), python=str(Path(os.sys.executable).resolve()), helper=helper)
+            argv = networked
         note = WORKER_NOTE.rstrip("]\n") + WORKER_TOOLS_NOTE + (DELEGATE_NOTE if spec.can_delegate else "") + "]\n\n"
         return Launch(argv=argv, env=env, stdin=note + ("" if spec.resume_session else parent_note(spec.parent, "codex", account.home / "AGENTS.md")) + prompt, session_id=spec.resume_session, warnings=warnings)
 

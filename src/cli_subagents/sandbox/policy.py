@@ -582,7 +582,7 @@ def command_policy(workspaces: list[str], env: dict[str, str], *,
 
 
 def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, token_file: str = "",
-                   extra_toolchains: list[str] | None = None) -> Policy:
+                   extra_toolchains: list[str] | None = None, network_marker: str = "") -> Policy:
     """Build inspect's single-scratch policy with explicit read-only grants."""
     from cli_subagents.agy_review.paths import HOME_SECRETS, secret_reason
 
@@ -615,11 +615,25 @@ def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, 
             raise PolicyError(f"inspect read grant must be an existing directory: {grant}")
         if any(_inside(grant, secret) or _inside(secret, grant) for secret in secret_roots):
             raise PolicyError(f"inspect read grant overlaps a credential path: {grant}")
+    git_metadata = _unique(
+        path for root in roots
+        for marker in (Path(root) / ".git",)
+        if marker.is_file()
+        for path in git_dirs_of_worktree(marker, workspace=root)
+    )
+    for grant in git_metadata:
+        if any(_inside(grant, secret) or _inside(secret, grant) for secret in secret_roots):
+            raise PolicyError(f"inspect git metadata overlaps a credential path: {grant}")
     denied = list(secret_roots)
     count = 0
-    for root in roots:
+    scanned: set[str] = set()
+    for root in [*roots, *git_metadata]:
         if not Path(root).exists():
             raise PolicyError(f"inspect read grant is missing: {root}")
+        identity = _key(_real(root))
+        if identity in scanned:
+            continue
+        scanned.add(identity)
         for folder, dirs, files in os.walk(root, followlinks=False):
             for name in list(dirs):
                 path = str(Path(folder) / name)
@@ -644,9 +658,9 @@ def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, 
             continue
         if Path(value).exists():
             safe_toolchains.append(value)
-    readonly = _unique([*roots, *safe_toolchains])
+    readonly = _unique([*roots, *git_metadata, *safe_toolchains])
     return Policy([writable], readonly=readonly, denied=_unique(denied), inspect=True,
-                  token_file=_real(token_file) if token_file else "")
+                  token_file=_real(token_file) if token_file else "", network_marker=network_marker)
 
 
 def host_environment(env: dict[str, str], workspaces: list[str]) -> dict[str, str]:

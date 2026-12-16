@@ -9,6 +9,14 @@ import sys
 
 def main() -> int:
     argv = sys.argv[1:]
+    if "--info-fd" in argv:
+        fd = int(argv[argv.index("--info-fd") + 1])
+        os.write(fd, json.dumps({"child-pid": os.getpid()}).encode())
+        os.close(fd)
+    if "--block-fd" in argv:
+        fd = int(argv[argv.index("--block-fd") + 1])
+        os.read(fd, 1)
+        os.close(fd)
     record = os.environ.get("FAKE_BWRAP_RECORD")
     if record:
         Path(record).write_text(json.dumps(argv), encoding="utf-8")
