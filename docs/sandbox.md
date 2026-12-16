@@ -81,9 +81,21 @@ checks. Only the csa parent MCP channel is enabled.
 Network `none` leaves the new network namespace without egress. `loopback`
 means the namespace's own loopback and never the host's loopback. `egress` uses
 a fresh network namespace attached by pasta with `--no-map-gw`, or slirp4netns
-with host-loopback disabled. If neither can configure the namespace, the
-command is denied. `proxy` is rejected. DNS uses the configured resolver
-through the user-mode network helper.
+with host-loopback disabled. Pasta's inbound and outbound TCP and UDP automatic
+forwards are all disabled. Abstract Unix sockets are isolated by the network
+namespace. If neither can configure the namespace, the command is denied.
+`proxy` is rejected. DNS uses the configured resolver through the user-mode
+network helper.
+
+Claude and OpenCode run their agent process on the host and start each shell
+inside its own bwrap network namespace. Codex runs differently: csa starts the
+Codex process itself inside a fresh pasta namespace, or an unshare/slirp4netns
+namespace when pasta is unavailable. Pasta disables all automatic TCP and UDP
+port forwarding and gateway mapping. Codex's PreToolUse hook carries a private
+per-job marker; bwrap refuses the shared-network path without the matching
+marker and uses `--share-net` so shell commands stay in Codex's csa-created
+namespace. That avoids trying to attach a second network helper from inside
+Codex's workspace-write sandbox.
 
 Codex keeps its native workspace-write sandbox as an outer layer, with only
 the per-job scratch folder writable. A job-scoped PreToolUse hook rewrites

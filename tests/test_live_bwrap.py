@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import socket
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -23,8 +24,10 @@ from cli_subagents.sandbox.model import Command, Network, Policy
 @unittest.skipUnless(os.environ.get("CSA_LIVE_BWRAP") == "1", "set CSA_LIVE_BWRAP=1 to run real bwrap checks")
 class LiveBwrapTests(unittest.TestCase):
     def setUp(self):
-        ready, reason = BwrapBackend().availability()
-        if not ready:
+        try:
+            info = BwrapBackend().ready(None)
+        except Exception as exc:
+            reason = str(exc)
             self.skipTest(reason)
         self.temp = tempfile.TemporaryDirectory(prefix="csa-live-bwrap-")
         self.root = Path(self.temp.name)
@@ -32,7 +35,7 @@ class LiveBwrapTests(unittest.TestCase):
         self.scratch.mkdir(mode=0o700)
         self.repo = Path(__file__).resolve().parents[1]
         self.policy = Policy([str(self.scratch)], readonly=[str(self.repo)], denied=[], inspect=True)
-        self.backend = {"name": "bwrap", "command": ["bwrap"]}
+        self.backend = {"name": info.name, "command": info.command}
 
     def tearDown(self):
         if hasattr(self, "temp"):
@@ -80,15 +83,40 @@ class LiveBwrapTests(unittest.TestCase):
         self.assertEqual(execute(policy, command, self.backend, self.scratch), 0)
 
     def test_sensitive_files_host_processes_and_hostile_environment_are_hidden(self):
-        targets = [Path.home() / ".ssh", Path.home() / ".config/gh/hosts.yml",
-                   Path.home() / ".claude/.credentials.json", Path.home() / ".codex/auth.json"]
-        checks = "; ".join(f"test ! -e {str(path)!r} || exit 20" for path in targets)
+        directories = [Path.home() / ".ssh", Path.home() / ".config/gh"]
+        files = [Path.home() / ".config/gh/hosts.yml", Path.home() / ".claude/.credentials.json",
+                 Path.home() / ".codex/auth.json"]
+        checks = []
+        for path in directories:
+            quoted = shlex.quote(str(path))
+            checks.append(f"if test -d {quoted}; then test -z \"$(find {quoted} -mindepth 1 -print -quit)\" || exit 20; fi")
+        for path in files:
+            quoted = shlex.quote(str(path))
+            checks.append(f"if test -e {quoted}; then test ! -s {quoted} || exit 21; fi")
+        checks.append(f"if test -d {shlex.quote(str(Path.home() / '.config/gh'))}; then "
+                       f"test -z \"$(find {shlex.quote(str(Path.home() / '.config/gh'))} -type f -print -quit)\" || exit 22; fi")
         hostile = {**os.environ, "SSH_AUTH_SOCK": "/tmp/fake-agent", "GH_TOKEN": "host-token",
                    "GITHUB_TOKEN": "host-token", "ANTHROPIC_API_KEY": "host-key", "DISPLAY": ":0"}
-        host_pid = os.getpid()
-        line = (f"{checks}; test ! -e /proc/{host_pid} || exit 21; "
-                "! env | grep -E 'SSH_AUTH_SOCK|GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|DISPLAY' >/dev/null")
-        self.assertEqual(self.run_shell(line, env=hostile), 0)
+        sentinel = "csa-host-proc-secret-" + secrets.token_hex(8)
+        hostile["CSA_HOST_PROC_SENTINEL"] = sentinel
+        # Keep a real, high-numbered host PID alive; container PID namespaces can
+        # start below the test runner's host PID and otherwise reuse its number.
+        for _ in range(64):
+            subprocess.run(["/bin/true"], check=True)
+        host_process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", sentinel],
+                                        env={**os.environ, "CSA_HOST_PROC_SENTINEL": sentinel})
+        visible_host_pid = host_process.pid
+        parent_pid = os.getpid()
+        line = ("; ".join(checks) + f"; test ! -e /proc/{visible_host_pid} || exit 23; "
+                f"test ! -r /proc/{visible_host_pid}/environ || exit 27; "
+                f"test ! -r /proc/{visible_host_pid}/cmdline || exit 28; "
+                f"! grep -a {shlex.quote(sentinel)} /proc/{parent_pid}/environ >/dev/null 2>&1 || exit 24; "
+                "! env | grep -E 'SSH_AUTH_SOCK|GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|DISPLAY' >/dev/null || exit 26")
+        try:
+            self.assertEqual(self.run_shell(line, env=hostile), 0)
+        finally:
+            host_process.terminate()
+            host_process.wait(timeout=5)
 
     def test_egress_dns_https_and_host_loopback_denial(self):
         if not (Path("/usr/bin/curl").exists() or Path("/bin/curl").exists()):
