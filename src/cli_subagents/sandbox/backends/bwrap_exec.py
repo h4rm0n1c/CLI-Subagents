@@ -86,6 +86,26 @@ def _nameservers() -> list[str]:
     return list(dict.fromkeys(addresses))
 
 
+def _shared_resolver() -> str:
+    """Copy the already-isolated parent namespace resolver or fail closed."""
+    try:
+        contents = Path("/etc/resolv.conf").read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"cannot read the parent inspect resolver: {exc}") from exc
+    found = False
+    for line in contents.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0] == "nameserver":
+            try:
+                ipaddress.ip_address(fields[1])
+            except ValueError:
+                continue
+            found = True
+    if not found:
+        raise RuntimeError("parent inspect resolver has no valid nameserver")
+    return contents
+
+
 def main() -> int:
     data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     scratch = Path(data["workspaces"][0])
@@ -96,10 +116,20 @@ def main() -> int:
     gitconfig.write_text("[safe]\n\tdirectory = *\n", encoding="utf-8")
     os.chmod(gitconfig, 0o600)
     os.makedirs(scratch / "gh", mode=0o700, exist_ok=True)
-    nameservers = _nameservers()
-    if data["network"] == "egress" and not nameservers:
-        print("inspect egress could not find a host DNS resolver", file=sys.stderr)
-        return 125
+    share_network = bool(data.get("share_network"))
+    parent_resolver = ""
+    if data["network"] == "egress" and share_network:
+        try:
+            parent_resolver = _shared_resolver()
+        except Exception as exc:
+            print(f"inspect egress parent DNS unavailable: {exc}", file=sys.stderr)
+            return 125
+        nameservers = []
+    else:
+        nameservers = _nameservers()
+        if data["network"] == "egress" and not nameservers:
+            print("inspect egress could not find a host DNS resolver", file=sys.stderr)
+            return 125
     ip = nsenter = None
     host_ips: list[str] = []
     pasta_dns = ""
@@ -113,16 +143,18 @@ def main() -> int:
             print(f"inspect egress route isolation unavailable: {exc}", file=sys.stderr)
             return 125
     resolv = scratch / "resolv.conf"
-    dns_address = pasta_dns if data["network"] == "egress" and data.get("pasta") else SLIRP_DNS_ADDRESS
+    dns_address = pasta_dns if data["network"] == "egress" and data.get("pasta") and not share_network else SLIRP_DNS_ADDRESS
     dns_host = ""
-    if data["network"] == "egress" and data.get("pasta"):
+    if data["network"] == "egress" and data.get("pasta") and not share_network:
         try:
             dns_host = pasta_dns_host(nameservers)
         except Exception as exc:
             print(f"inspect egress DNS forwarding unavailable: {exc}", file=sys.stderr)
             return 125
-    dns_addresses = [dns_address]
-    resolv.write_text("".join(f"nameserver {item}\n" for item in dns_addresses), encoding="utf-8")
+    if share_network:
+        resolv.write_text(parent_resolver, encoding="utf-8")
+    else:
+        resolv.write_text(f"nameserver {dns_address}\n", encoding="utf-8")
     os.chmod(resolv, 0o600)
     argv = [data["bwrap"], "--unshare-all", "--new-session", "--die-with-parent", "--cap-drop", "ALL",
             "--ro-bind", "/", "/", "--ro-bind", str(resolv), "/etc/resolv.conf",

@@ -124,6 +124,23 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertIn("--share-net", json.loads(record.read_text(encoding="utf-8")))
         self.assertFalse(pasta_record.exists())
 
+    def test_shared_codex_network_copies_parent_resolver(self):
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True,
+                        network_marker="job-marker")
+        command = Command(["/bin/true"], str(self.repo),
+                          {"PATH": "/usr/bin:/bin", "CSA_INSPECT_NETNS": "job-marker"}, Network.EGRESS)
+        policy_path = self.root / "shared-policy.json"
+        resolver_text = "# csa virtual resolver\nnameserver 198.18.0.1\noptions timeout:1\n"
+        request = get_backend("bwrap").prepare(policy, command, [str(self.fake)], policy_path)
+        policy_path.write_text(request.policy_text, encoding="utf-8")
+        with patch.dict(os.environ, {"FAKE_BWRAP_RECORD": str(self.root / "shared-argv.json")}), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._shared_resolver", return_value=resolver_text), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._nameservers",
+                   side_effect=AssertionError("must not read host resolver in shared mode")), \
+             patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
+            self.assertEqual(bwrap_exec_main(), 0)
+        self.assertEqual((self.scratch / "resolv.conf").read_text(encoding="utf-8"), resolver_text)
+
     def test_pasta_attaches_to_bwrap_child_and_blocks_host_loopback_forwarding(self):
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
         command = Command(["/bin/true"], str(self.repo), {"PATH": "/usr/bin:/bin"}, Network.EGRESS)
