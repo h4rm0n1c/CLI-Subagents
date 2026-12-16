@@ -70,6 +70,11 @@ sockets, and other host services. `/proc` is new for the PID namespace and
 from `PATH`, locale, terminal and user identity variables. Only an optional
 restricted `GH_TOKEN` from `[inspect] github_token_file` is added.
 
+Codex replaces its namespace's `/tmp` with a private tmpfs, then restores only
+explicit read grants and its inspect request directory from a temporary bind
+of the host `/tmp`. The holding bind is detached after those paths are mounted,
+so unrelated entries such as temporary SSH agent sockets are not visible.
+
 The global Git config in scratch contains only `safe.directory`; system config,
 credential helpers, URL rewrites and extra HTTP headers are disabled. `GH_CONFIG_DIR`
 is empty. The only optional GitHub credential is `GH_TOKEN`. Shell commands

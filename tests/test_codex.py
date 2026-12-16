@@ -402,13 +402,17 @@ class CodexJobTests(TempHome):
              patch("cli_subagents.sandbox.backends.network.host_addresses", return_value=["10.0.0.2"]):
             argv = codex_inspect_network_argv(["/codex", "exec"], resolver, pasta=None,
                 slirp4netns="/fake/slirp4netns", unshare="/fake/unshare", python="/python",
-                helper=Path("/helper.py"), scratch=self.root / "scratch", uid=1234, gid=2345,
+                helper=Path("/helper.py"), scratch=self.root / "scratch", host_tmp=self.root / "host-tmp",
+                readonly_paths=["/tmp/repo"], writable_paths=["/tmp/requests"], uid=1234, gid=2345,
                 allow_networks=["192.0.2.0/24"])
         self.assertEqual(argv[:8], ["/fake/unshare", "--user", "--map-root-user", "--net", "--mount",
                                      "--fork", "--propagation", "private"])
         self.assertIn("/fake/slirp4netns", argv)
         self.assertIn("--mount-namespace", argv)
         self.assertEqual(argv[argv.index("--scratch") + 1], str(self.root / "scratch"))
+        self.assertEqual(argv[argv.index("--host-tmp") + 1], str(self.root / "host-tmp"))
+        self.assertEqual(argv[argv.index("--readonly-paths") + 1], '["/tmp/repo"]')
+        self.assertEqual(argv[argv.index("--writable-paths") + 1], '["/tmp/requests"]')
         self.assertIn("--unshare", argv)
         self.assertEqual(argv[argv.index("--unshare") + 1], "/fake/unshare")
         self.assertEqual(argv[argv.index("--uid") + 1], "1234")
@@ -428,7 +432,8 @@ class CodexJobTests(TempHome):
              patch("cli_subagents.sandbox.backends.network.pasta_dns_host", return_value="192.0.2.53"):
             argv = codex_inspect_network_argv(["/codex", "exec"], resolver, pasta="/fake/pasta",
                 slirp4netns=None, unshare="/fake/unshare", python="/python", helper=Path("/helper.py"),
-                scratch=self.root / "scratch", uid=1234, gid=2345)
+                scratch=self.root / "scratch", host_tmp=self.root / "host-tmp",
+                readonly_paths=["/tmp/repo"], writable_paths=["/tmp/requests"], uid=1234, gid=2345)
         self.assertIn("--config-net", argv)
         self.assertIn("--mount-namespace", argv)
         self.assertEqual(argv[argv.index("--scratch") + 1], str(self.root / "scratch"))
@@ -448,7 +453,8 @@ class CodexJobTests(TempHome):
             with self.assertRaisesRegex(RuntimeError, "absolute util-linux unshare"):
                 codex_inspect_network_argv(["/codex", "exec"], self.root / "resolver.conf", pasta="/fake/pasta",
                     slirp4netns=None, unshare="unshare", python="/python", helper=Path("/helper.py"),
-                    scratch=self.root / "scratch",
+                    scratch=self.root / "scratch", host_tmp=self.root / "host-tmp",
+                    readonly_paths=[], writable_paths=[],
                     uid=1234, gid=2345)
 
     def write_config_to(self, primary: Path, home: Path, report: dict) -> None:

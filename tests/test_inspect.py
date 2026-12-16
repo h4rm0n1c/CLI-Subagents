@@ -581,6 +581,7 @@ class InspectPlumbingTests(unittest.TestCase):
             events = []
             argv = ["codex_netns.py", "--resolver", str(resolver), "--host-addresses", "[]",
                     "--allow-networks", "[]", "--scratch", "/job/scratch",
+                    "--host-tmp", "/job/host-tmp", "--readonly-paths", "[]", "--writable-paths", "[]",
                     "--unshare", "/usr/bin/unshare", "--uid", "1234",
                     "--gid", "2345", "--", "/codex", "exec"]
             with patch.object(codex_netns.sys, "argv", argv), \
@@ -598,17 +599,46 @@ class InspectPlumbingTests(unittest.TestCase):
             self.assertEqual(events[1][1], ["/usr/bin/unshare", "--user", "--map-user=1234",
                                              "--map-group=2345", "--", "/codex", "exec"])
 
-    def test_codex_scratch_mount_uses_private_tmpfs_before_bind(self):
+    def test_codex_tmpfs_restores_only_explicit_tmp_grants_then_detaches_holder(self):
         from cli_subagents.sandbox.backends import codex_netns
 
         events = []
+        holder = Path("/job/host-tmp")
+        real_exists = Path.exists
+        real_is_dir = Path.is_dir
+
+        def exists(path):
+            if str(path) in {"/job/host-tmp/granted/repo", "/job/host-tmp/requests"}:
+                return True
+            return real_exists(path)
+
+        def is_dir(path):
+            if str(path) == "/job/host-tmp/granted/repo":
+                return True
+            return real_is_dir(path)
+
         with patch.object(codex_netns, "_mount", side_effect=lambda *args: events.append(("mount", args))), \
+             patch.object(codex_netns, "_umount_private", side_effect=lambda path: events.append(("detach", path))), \
+             patch.object(Path, "exists", autospec=True, side_effect=lambda self: exists(self)), \
+             patch.object(Path, "is_dir", autospec=True, side_effect=lambda self: is_dir(self)), \
              patch.object(Path, "mkdir", autospec=True,
-                          side_effect=lambda self, **kwargs: events.append(("mkdir", str(self)))):
-            codex_netns._mount_private_scratch("/job/inspect-scratch")
-        self.assertEqual(events[0], ("mount", (b"tmpfs", b"/tmp", 2 | 4, b"tmpfs", b"mode=1777,size=256m")))
-        self.assertEqual(events[1], ("mkdir", "/tmp/csa-work"))
-        self.assertEqual(events[2], ("mount", (b"/job/inspect-scratch", b"/tmp/csa-work", 4096)))
+                          side_effect=lambda self, **kwargs: events.append(("mkdir", str(self)))), \
+             patch.object(Path, "touch", autospec=True,
+                          side_effect=lambda self, **kwargs: events.append(("touch", str(self)))), \
+             patch.object(Path, "rmdir", autospec=True,
+                          side_effect=lambda self: events.append(("rmdir", str(self)))):
+            codex_netns._mount_private_scratch("/job/scratch", str(holder),
+                                               ["/tmp/granted/repo"], ["/tmp/requests"])
+        mounts = [args for kind, args in events if kind == "mount"]
+        self.assertIn((b"/tmp", b"/job/host-tmp", 4096), mounts)
+        self.assertIn((b"tmpfs", b"/tmp", 2 | 4, b"tmpfs", b"mode=1777,size=256m"), mounts)
+        self.assertIn((b"/job/scratch", b"/tmp/csa-work", 4096), mounts)
+        self.assertIn((b"/job/host-tmp/granted/repo", b"/tmp/granted/repo", 4096), mounts)
+        self.assertIn((None, b"/tmp/granted/repo", 4096 | 32 | 1, None, None), mounts)
+        self.assertIn((b"/job/host-tmp/requests", b"/tmp/requests", 4096), mounts)
+        self.assertFalse(any(b"ssh-agent" in arg for mount in mounts for arg in mount if isinstance(arg, bytes)))
+        self.assertIn(("detach", "/job/host-tmp"), events)
+        self.assertIn(("rmdir", "/job/host-tmp"), events)
 
 
 if __name__ == "__main__":

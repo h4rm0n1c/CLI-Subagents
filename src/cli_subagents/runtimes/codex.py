@@ -413,7 +413,8 @@ def _parent_overrides(job_id: str) -> list[str]:
 
 def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str | None,
                                slirp4netns: str | None, unshare: str | None,
-                               python: str, helper: Path, scratch: Path, uid: int, gid: int,
+                               python: str, helper: Path, scratch: Path, host_tmp: Path,
+                               readonly_paths: list[str], writable_paths: list[str], uid: int, gid: int,
                                allow_networks: list[str] | None = None) -> list[str]:
     """Start Codex in a private egress netns before its own command sandbox exists."""
     nameservers = host_nameservers()
@@ -435,7 +436,9 @@ def codex_inspect_network_argv(command: list[str], resolver: Path, *, pasta: str
     os.chmod(resolver, 0o600)
     wrapped = [python, "-I", str(helper), "--resolver", str(resolver), "--host-addresses",
                json.dumps(host_addresses(ip)), "--allow-networks", json.dumps(allow_networks or []),
-               "--scratch", str(scratch),
+               "--scratch", str(scratch), "--host-tmp", str(host_tmp),
+               "--readonly-paths", json.dumps(readonly_paths),
+               "--writable-paths", json.dumps(writable_paths),
                "--unshare", unshare, "--uid", str(uid), "--gid", str(gid), "--", *command]
     wrapped[3:3] = ["--mount-namespace"]
     if pasta:
@@ -1042,10 +1045,12 @@ class CodexRuntime:
             inspect_home = job / "codex-home"
             inspect_scratch = job / "inspect-scratch"
             inspect_requests = job / "inspect-requests"
+            inspect_host_tmp = job / "host-tmp"
             inspect_network_marker = secrets.token_hex(24)
             make_private_dir(inspect_home)
             inspect_scratch.mkdir(mode=0o700, exist_ok=True)
             make_private_dir(inspect_requests)
+            inspect_host_tmp.mkdir(mode=0o700, exist_ok=True)
             # Only the host Codex process receives the account login. Shells are
             # rewritten through bwrap, whose HOME is an unrelated empty tmpfs.
             auth = account.home / "auth.json"
@@ -1126,7 +1131,8 @@ class CodexRuntime:
                 argv, jobs_dir() / spec.job_id / "codex-resolv.conf",
                 pasta=find_program("pasta"), slirp4netns=find_program("slirp4netns"),
                 unshare=find_program("unshare"), python=str(Path(os.sys.executable).resolve()), helper=helper,
-                scratch=inspect_scratch, uid=os.getuid(), gid=os.getgid(),
+                scratch=inspect_scratch, host_tmp=inspect_host_tmp, readonly_paths=filesystem.readonly,
+                writable_paths=[str(inspect_requests)], uid=os.getuid(), gid=os.getgid(),
                 allow_networks=inspect.allow_networks)
             argv = networked
             from cli_subagents.sandbox.backends.bwrap_exec import prepare_scratch
