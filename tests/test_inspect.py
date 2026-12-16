@@ -75,8 +75,10 @@ class BwrapBackendTests(unittest.TestCase):
         # Fixture file and optional token are masked, even beneath a read grant.
         pairs = [(args[index + 1], args[index + 2]) for index, item in enumerate(args[:-2])
                  if item == "--ro-bind"]
-        self.assertIn(("/dev/null", str(self.secret)), pairs)
-        self.assertIn(("/dev/null", str(token)), pairs)
+        empty_sources = {source for source, _target in pairs if Path(source).name.startswith(".csa-empty-mask-")}
+        self.assertEqual(len(empty_sources), 1)
+        self.assertIn((next(iter(empty_sources)), str(self.secret)), pairs)
+        self.assertIn((next(iter(empty_sources)), str(token)), pairs)
         inner = json.loads(output_path.read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(inner["HOME"], "/tmp/csa-work/home")
         self.assertEqual(inner["GH_TOKEN"], "restricted-dummy-token")

@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 
 def _env(source: dict[str, str], home: str, token_file: str) -> dict[str, str]:
@@ -92,6 +93,10 @@ def main() -> int:
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
             "--dir", sandbox_work, "--bind", str(scratch), sandbox_work,
             "--tmpfs", str(Path.home()), "--tmpfs", home]
+    mask_fd, mask_name = tempfile.mkstemp(prefix=".csa-empty-mask-", dir=scratch)
+    os.fchmod(mask_fd, 0o400)
+    os.close(mask_fd)
+    empty_mask = Path(mask_name)
     for path in data["readonly"]:
         _parents(argv, path)
         argv += ["--ro-bind", path, path]
@@ -99,7 +104,7 @@ def main() -> int:
         if not os.path.lexists(path):
             continue
         _parents(argv, path)
-        argv += (["--tmpfs", path] if os.path.isdir(path) else ["--ro-bind", "/dev/null", path])
+        argv += (["--tmpfs", path] if os.path.isdir(path) else ["--ro-bind", str(empty_mask), path])
     cwd = data["cwd"]
     if cwd == str(scratch) or str(scratch) in Path(cwd).parents:
         cwd = sandbox_work + str(Path(cwd).relative_to(scratch))
@@ -158,6 +163,7 @@ def main() -> int:
         os.close(write_fd)
         return child.wait()
     finally:
+        empty_mask.unlink(missing_ok=True)
         for fd in (read_fd, write_fd):
             try:
                 os.close(fd)
