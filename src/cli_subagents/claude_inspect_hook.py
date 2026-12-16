@@ -16,7 +16,7 @@ def _deny(reason: str) -> dict:
                                    "permissionDecisionReason": "Inspect job: " + reason}}
 
 
-def _secret(path: str, token_file: str) -> bool:
+def _secret(path: str, token_file: str, denied: list[str] | None = None) -> bool:
     from cli_subagents.agy_review.paths import HOME_SECRETS, SECRET_DIRS, secret_reason
     try:
         target = Path(path).expanduser().resolve()
@@ -29,6 +29,7 @@ def _secret(path: str, token_file: str) -> bool:
     # exposed through Claude's host-side Read tool, even with a custom CSA home.
     from cli_subagents.config import jobs_dir
     roots.append(jobs_dir())
+    roots.extend(Path(item).expanduser().absolute() for item in (denied or []))
     if token_file:
         roots.append(Path(token_file).expanduser().absolute())
     if any(target == item or item in target.parents or target in item.parents for item in roots):
@@ -56,12 +57,13 @@ def handle(payload: dict, job_id: str) -> dict | None:
     baseline = json.loads((Path(__import__("cli_subagents.config", fromlist=["jobs_dir"]).jobs_dir()) / job_id /
                            "inspect-policy.json").read_text(encoding="utf-8"))
     token_file = baseline.get("token_file", "")
+    denied = baseline.get("policy", {}).get("denied", [])
     if tool in {"Edit", "Write", "MultiEdit", "NotebookEdit"}:
         return _deny("host file-edit tools are disabled")
     if tool in {"Read", "Grep", "Glob", "LS"}:
         paths = [value.get(key) for key in ("file_path", "path", "pattern", "glob", "SearchPath")
                  if isinstance(value.get(key), str)]
-        if any(_secret(path, token_file) for path in paths):
+        if any(_secret(path, token_file, denied) for path in paths):
             return _deny("host file reads cannot access credential or secret paths")
         return None
     if tool == "Bash":

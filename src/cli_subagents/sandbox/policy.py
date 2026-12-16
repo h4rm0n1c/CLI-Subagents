@@ -595,6 +595,17 @@ def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, 
                     ".config/gh", ".config/opencode", ".local/share/opencode", ".local/share/keyrings",
                     ".password-store", ".npmrc", ".pypirc", ".netrc", ".git-credentials",
                     ".cargo/credentials", ".cargo/credentials.toml")]
+    # Prefix-style credential locations and browser profiles are not all
+    # enumerable in agy_review's cross-platform exact-name table.
+    user_home = Path.home()
+    try:
+        secret_roots.extend(str(path) for path in user_home.glob(".claude*"))
+        secret_roots.extend(str(path) for path in (user_home / ".cargo").glob("credentials*"))
+    except OSError:
+        pass
+    secret_roots.extend(str(user_home / name) for name in (
+        ".config/chromium", ".config/BraveSoftware/Brave-Browser", ".config/microsoft-edge",
+        ".config/opera", ".config/vivaldi", ".local/share/konqueror"))
     if token_file:
         secret_roots.append(_real(token_file))
     for grant in roots:

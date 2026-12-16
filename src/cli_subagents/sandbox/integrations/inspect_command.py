@@ -6,12 +6,23 @@ import json
 import os
 from pathlib import Path
 import secrets
+import re
 import shlex
 from typing import Any
 
 from cli_subagents.config import jobs_dir
 from cli_subagents.fsutil import make_private_dir, python_executable, write_json
 from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError
+
+
+def safe_environment(env: dict[str, str]) -> dict[str, str]:
+    allowed = {}
+    for key, value in env.items():
+        upper = key.upper()
+        if (upper in {"PATH", "LANG", "TZ", "TERM", "USER", "LOGNAME"} or upper.startswith("LC_")):
+            if isinstance(value, str) and not re.search(r"(?:TOKEN|KEY|SECRET|PASSWORD)$", upper):
+                allowed[key] = value
+    return allowed
 
 
 def request(job_id: str, line: str, cwd: str, env: dict[str, str], timeout: float) -> str:
@@ -27,7 +38,7 @@ def request(job_id: str, line: str, cwd: str, env: dict[str, str], timeout: floa
     allowed = [*policy.workspaces, *policy.readonly]
     if not any(_inside(canonical, root) for root in allowed):
         raise PolicyError("inspect shell cwd is outside scratch and read-only grants")
-    command = Command(["/bin/sh", "-lc", line], canonical, env, Network.EGRESS, timeout)
+    command = Command(["/bin/sh", "-lc", line], canonical, safe_environment(env), Network.EGRESS, timeout)
     make_private_dir(folder)
     path = folder / ("inspect-command-" + secrets.token_hex(16) + ".json")
     write_json(path, {"version": 1, "policy": policy.to_dict(), "command": command.to_dict(), "backend": backend})

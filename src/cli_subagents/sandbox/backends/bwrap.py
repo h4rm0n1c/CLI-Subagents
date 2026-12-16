@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -67,10 +68,16 @@ class BwrapBackend:
         cwd = str(Path(command.cwd).resolve())
         if not (_inside(cwd, str(scratch)) or any(_inside(cwd, item) for item in grants)):
             raise PolicyError("inspect command cwd is outside scratch and read grants")
+        host_env = {}
+        for key, value in command.env.items():
+            upper = key.upper()
+            if (upper in {"PATH", "LANG", "TZ", "TERM", "USER", "LOGNAME"} or upper.startswith("LC_")):
+                if not re.search(r"(?:TOKEN|KEY|SECRET|PASSWORD)$", upper):
+                    host_env[key] = value
         payload = {
             "bwrap": executable[0], "pasta": _program("pasta"), "slirp4netns": _program("slirp4netns"),
             "workspaces": [str(scratch)], "readonly": grants, "denied": denied,
-            "cwd": cwd, "argv": command.argv, "env": command.env,
+            "cwd": cwd, "argv": command.argv, "env": host_env,
             "network": command.network.value, "token_file": policy.token_file,
         }
         return BackendRequest([sys.executable, "-I", str(Path(__file__).with_name("bwrap_exec.py")), str(policy_path)],
@@ -98,5 +105,12 @@ def _secret_paths(policy: Policy, grants: list[str]) -> list[str]:
                   ".local/share/opencode", ".claude", ".codex", ".gemini", ".cargo/credentials",
                   ".cargo/credentials.toml", ".ssh", ".gnupg", ".docker", ".aws", ".azure", ".kube",
                   ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".local/share/keyrings"))]
+    try:
+        values += [str(path) for path in home.glob(".claude*")]
+        values += [str(path) for path in (home / ".cargo").glob("credentials*")]
+    except OSError:
+        pass
+    values += [str(home / name) for name in (".config/chromium", ".config/BraveSoftware/Brave-Browser",
+        ".config/microsoft-edge", ".config/opera", ".config/vivaldi", ".local/share/konqueror")]
     values += [policy.token_file] if policy.token_file else []
     return list(dict.fromkeys(str(Path(item).expanduser().absolute()) for item in values if item))
