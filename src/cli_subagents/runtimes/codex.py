@@ -1044,7 +1044,7 @@ class CodexRuntime:
                 os.symlink(auth.resolve(), inspect_home / "auth.json")
             write_text(inspect_home / "config.toml", "[features]\nhooks = true\n")
             hook_script = Path(__file__).resolve().parents[1] / "codex_inspect_hook.py"
-            hook_command = shlex.join([str(Path(os.sys.executable).resolve()), "-I", str(hook_script), spec.job_id])
+            hook_command = shlex.join([str(Path(os.sys.executable)), "-I", str(hook_script), spec.job_id])
             inspect = load_config().inspect
             from cli_subagents.sandbox import policy as sandbox_policy
             filesystem = sandbox_policy.inspect_policy(str(inspect_scratch), [spec.cwd, *spec.add_dirs],

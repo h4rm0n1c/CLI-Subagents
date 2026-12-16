@@ -7,7 +7,13 @@ import os
 from pathlib import Path
 import sys
 
-from cli_subagents.sandbox.integrations.inspect_command import request
+
+def _request(*args, **kwargs):
+    # Codex invokes hooks with `python -I`, which intentionally drops site and
+    # working-directory paths. The installed package may be in a pipx venv.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from cli_subagents.sandbox.integrations.inspect_command import request
+    return request(*args, **kwargs)
 
 
 def _deny(reason: str) -> dict:
@@ -25,7 +31,7 @@ def handle(payload: dict, job_id: str) -> dict | None:
             return _deny("shell command is missing")
         cwd = str(tool.get("cwd") or payload.get("cwd") or os.getcwd())
         try:
-            wrapped = request(job_id, line, cwd, dict(os.environ), 0)
+            wrapped = _request(job_id, line, cwd, dict(os.environ), 0)
         except Exception as exc:
             return _deny(str(exc)[:500])
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",

@@ -356,7 +356,7 @@ class InspectPlumbingTests(unittest.TestCase):
                 self.assertEqual(claude_inspect_hook.handle({"tool_name": "Monitor", "tool_input": {}}, "j")["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_codex_hook_wraps_bash_and_rejects_other_tools(self):
-        with patch("cli_subagents.codex_inspect_hook.request", return_value="wrapped") as request:
+        with patch("cli_subagents.codex_inspect_hook._request", return_value="wrapped") as request:
             result = codex_inspect_hook.handle({"tool_name": "Bash", "tool_input": {"command": "rg TODO"}, "cwd": "/repo"}, "job")
         request.assert_called_once()
         self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["command"], "wrapped")

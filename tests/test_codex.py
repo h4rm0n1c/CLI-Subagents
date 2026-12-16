@@ -357,6 +357,8 @@ class CodexJobTests(TempHome):
         overrides = [launch.argv[index + 1] for index, item in enumerate(launch.argv[:-1]) if item == "-c"]
         hook_override = next(value for value in overrides if value.startswith("hooks.PreToolUse="))
         self.assertIn("codex_inspect_hook.py", hook_override)
+        self.assertIn(sys.executable, hook_override)
+        self.assertNotIn(str(Path(sys.executable).resolve()), hook_override)
         self.assertEqual(hook_override.count("type=\"command\""), 1)
         self.assertIn("--dangerously-bypass-hook-trust", launch.argv)
         self.assertIn("sandbox_workspace_write.network_access=true", launch.argv)
@@ -376,6 +378,14 @@ class CodexJobTests(TempHome):
                                 env={**launch.env, "FAKE_CODEX_VALIDATE_INSPECT_MCP": "1"},
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+        # Codex invokes hooks in isolated mode. The script must bootstrap its
+        # own package path before importing the installed csa modules.
+        hook = Path(__file__).parents[1] / "src" / "cli_subagents" / "codex_inspect_hook.py"
+        isolated = subprocess.run([sys.executable, "-I", str(hook), "inspect-hook-test"],
+            input=json.dumps({"tool_name": "mcp__csa_parent__message_parent", "tool_input": {}}),
+            capture_output=True, text=True, timeout=15)
+        self.assertEqual(isolated.returncode, 0, isolated.stderr)
 
     def test_codex_slirp_fallback_wraps_in_fresh_namespace(self):
         from cli_subagents.runtimes.codex import codex_inspect_network_argv
