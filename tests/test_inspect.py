@@ -24,7 +24,7 @@ from cli_subagents.sandbox.launcher import execute
 from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError, SandboxError
 from cli_subagents.sandbox import policy as sandbox_policy
 from cli_subagents.sandbox.backends.bwrap_exec import (_codex_scratch_source, _sandbox_cwd,
-    main as bwrap_exec_main, prepare_scratch)
+    main as bwrap_exec_main, prepare_runtime)
 from cli_subagents.sandbox.integrations.inspect_command import request as inspect_request
 
 FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
@@ -119,9 +119,7 @@ class BwrapBackendTests(unittest.TestCase):
                           {"PATH": "/bin", "CSA_INSPECT_NETNS": "job-marker"}, Network.EGRESS)
         from cli_subagents.sandbox.backends.bwrap_exec import _shared_resolver
         resolver_text = _shared_resolver()
-        resolver_source = self.root / "marker-resolv.conf"
-        resolver_source.write_text(resolver_text, encoding="utf-8")
-        prepare_scratch(self.scratch, resolver_source)
+        prepare_runtime(self.root / "inspect-runtime", resolver_text)
         mask_alias = self.root / "marker-alias" / ".csa"
         mask_alias.mkdir(parents=True)
         real_mkstemp = tempfile.mkstemp
@@ -154,9 +152,7 @@ class BwrapBackendTests(unittest.TestCase):
                           {"PATH": "/usr/bin:/bin", "CSA_INSPECT_NETNS": "job-marker"}, Network.EGRESS)
         policy_path = self.root / "shared-policy.json"
         resolver_text = "# csa virtual resolver\nnameserver 198.18.0.1\noptions timeout:1\n"
-        resolver_source = self.root / "codex-resolv.conf"
-        resolver_source.write_text(resolver_text, encoding="utf-8")
-        prepare_scratch(self.scratch, resolver_source)
+        prepare_runtime(self.root / "inspect-runtime", resolver_text)
         alias_dir = self.root / "namespace-tmp" / ".csa"
         alias_dir.mkdir(parents=True)
         real_mkstemp = tempfile.mkstemp
@@ -175,7 +171,7 @@ class BwrapBackendTests(unittest.TestCase):
              patch("cli_subagents.sandbox.backends.bwrap_exec.tempfile.mkstemp", side_effect=alias_mkstemp), \
              patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
             self.assertEqual(bwrap_exec_main(), 0)
-        self.assertEqual((self.scratch / ".csa" / "resolv.conf").read_text(encoding="utf-8"), resolver_text)
+        self.assertEqual((self.root / "inspect-runtime" / "resolv.conf").read_text(encoding="utf-8"), resolver_text)
 
     def test_shared_codex_launcher_writes_only_through_namespace_scratch_alias(self):
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True,
@@ -183,20 +179,15 @@ class BwrapBackendTests(unittest.TestCase):
         command = Command(["/bin/true"], str(self.repo),
                           {"PATH": "/usr/bin:/bin", "CSA_INSPECT_NETNS": "job-marker"}, Network.EGRESS)
         resolver_text = "nameserver 198.18.0.1\n"
-        resolver_source = self.root / "codex-resolv.conf"
-        resolver_source.write_text(resolver_text, encoding="utf-8")
-        prepare_scratch(self.scratch, resolver_source)
+        prepare_runtime(self.root / "inspect-runtime", resolver_text)
         policy_path = self.root / "shared-policy.json"
         request = get_backend("bwrap").prepare(policy, command, [str(self.fake)], policy_path)
         policy_path.write_text(request.policy_text, encoding="utf-8")
-        alias_dir = self.root / "namespace-tmp" / ".csa"
-        alias_dir.mkdir(parents=True)
         real_mkstemp = tempfile.mkstemp
 
         def alias_mkstemp(*, prefix, dir):
-            self.assertEqual(str(dir), "/tmp/csa-work/.csa")
-            fd, physical = real_mkstemp(prefix=prefix, dir=alias_dir)
-            return fd, str(Path(dir) / Path(physical).name)
+            self.assertEqual(Path(dir), policy_path.parent)
+            return real_mkstemp(prefix=prefix, dir=dir)
 
         original_write_text = Path.write_text
 
@@ -220,8 +211,8 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertNotIn("/.csa-inspect-scratch-source", argv)
         self.assertGreater(argv.index("--bind"), argv.index("--tmpfs"))
         mask_source = next(argv[index + 1] for index, item in enumerate(argv[:-2])
-                           if item == "--ro-bind" and argv[index + 1].startswith("/tmp/csa-work/.csa/empty-mask-"))
-        self.assertTrue(mask_source.startswith("/tmp/csa-work/.csa/empty-mask-"))
+                           if item == "--ro-bind" and Path(argv[index + 1]).name.startswith("empty-mask-"))
+        self.assertTrue(Path(mask_source).is_relative_to(policy_path.parent))
 
     def test_codex_scratch_alias_must_be_same_inode_as_policy_scratch(self):
         from types import SimpleNamespace
@@ -232,6 +223,29 @@ class BwrapBackendTests(unittest.TestCase):
         with patch("cli_subagents.sandbox.backends.bwrap_exec.os.stat", side_effect=[directory, different]):
             with self.assertRaisesRegex(RuntimeError, "does not match the policy scratch"):
                 _codex_scratch_source(self.scratch)
+
+    def test_launcher_never_writes_support_files_through_scratch_symlinks(self):
+        hostile_target = self.root / "outside-target"
+        hostile_target.write_text("untouched\n", encoding="utf-8")
+        scratch_csa = self.scratch / ".csa"
+        scratch_csa.mkdir()
+        for name in ("gitconfig", "resolv.conf"):
+            (scratch_csa / name).symlink_to(hostile_target)
+        (scratch_csa / "home").symlink_to(hostile_target)
+        (scratch_csa / "gh").symlink_to(hostile_target)
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
+        command = Command(["/bin/true"], str(self.repo), {"PATH": "/usr/bin:/bin"}, Network.NONE)
+        policy_path = self.root / "policy.json"
+        request = get_backend("bwrap").prepare(policy, command, [str(self.fake)], policy_path)
+        policy_path.write_text(request.policy_text, encoding="utf-8")
+        with patch.dict(os.environ, {"FAKE_BWRAP_RECORD": str(self.root / "argv.json")}), \
+             patch("cli_subagents.sandbox.backends.bwrap_exec._nameservers", return_value=[]), \
+             patch("sys.argv", ["bwrap_exec.py", str(policy_path)]):
+            self.assertEqual(bwrap_exec_main(), 0)
+        self.assertEqual(hostile_target.read_text(encoding="utf-8"), "untouched\n")
+        runtime_dir = self.scratch.parent / "inspect-runtime"
+        self.assertFalse((runtime_dir / "gitconfig").is_symlink())
+        self.assertFalse((runtime_dir / "resolv.conf").is_symlink())
 
     def test_pasta_attaches_to_bwrap_child_and_blocks_host_loopback_forwarding(self):
         policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
@@ -265,7 +279,7 @@ class BwrapBackendTests(unittest.TestCase):
         self.assertEqual(pasta_args[pasta_args.index("--dns-forward") + 1], "198.18.0.1")
         dns_host = pasta_args[pasta_args.index("--dns-host") + 1]
         self.assertEqual(dns_host, "192.0.2.53")
-        resolver = (self.scratch / ".csa" / "resolv.conf").read_text(encoding="utf-8")
+        resolver = (self.root / "inspect-runtime" / "resolv.conf").read_text(encoding="utf-8")
         self.assertEqual(resolver, f"nameserver {pasta_args[pasta_args.index('--dns-forward') + 1]}\n")
         for option in ("-t", "-u", "-T", "-U"):
             index = pasta_args.index(option)

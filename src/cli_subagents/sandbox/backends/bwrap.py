@@ -109,6 +109,7 @@ class BwrapBackend:
         payload = {
             "bwrap": executable[0], "pasta": _program("pasta"), "slirp4netns": _program("slirp4netns"),
             "workspaces": [str(scratch)], "readonly": grants, "denied": denied,
+            "runtime_dir": str(scratch.parent / "inspect-runtime"),
             "cwd": cwd, "argv": command.argv, "env": host_env,
             "network": command.network.value, "token_file": policy.token_file,
             "share_network": share_network,

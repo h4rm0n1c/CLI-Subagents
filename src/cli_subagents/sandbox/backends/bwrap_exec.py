@@ -121,20 +121,32 @@ def _shared_resolver() -> str:
     return contents
 
 
-def prepare_scratch(scratch: Path, resolver_source: Path) -> None:
-    """Create immutable launcher support files before a Codex sandbox starts."""
-    internals = scratch / ".csa"
+def prepare_runtime(runtime_dir: Path, resolver_text: str) -> None:
+    """Regenerate launcher support files in a host-private per-job directory."""
+    if runtime_dir.is_symlink():
+        raise RuntimeError("inspect runtime directory must not be a symlink")
+    runtime_dir.mkdir(mode=0o700, exist_ok=True)
+    if not runtime_dir.is_dir():
+        raise RuntimeError("inspect runtime path is not a directory")
+    internals = runtime_dir
     internals.mkdir(mode=0o700, exist_ok=True)
-    (internals / "home").mkdir(mode=0o700, exist_ok=True)
-    (internals / "gh").mkdir(mode=0o700, exist_ok=True)
+    internals.chmod(0o700)
+    for name in ("home", "gh"):
+        directory = internals / name
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise RuntimeError(f"inspect runtime {name} path is not a real directory")
+        directory.mkdir(mode=0o700, exist_ok=True)
+        directory.chmod(0o700)
     gitconfig = internals / "gitconfig"
+    resolver = internals / "resolv.conf"
+    for path in (gitconfig, resolver):
+        if path.is_symlink():
+            raise RuntimeError(f"inspect runtime support file must not be a symlink: {path.name}")
     gitconfig.write_text("[safe]\n\tdirectory = *\n", encoding="utf-8")
     gitconfig.chmod(0o600)
-    resolver_text = resolver_source.read_text(encoding="utf-8")
     if not any(line.split()[:1] == ["nameserver"] and len(line.split()) > 1
                and _valid_ip(line.split()[1]) for line in resolver_text.splitlines()):
         raise RuntimeError("inspect resolver has no valid nameserver")
-    resolver = internals / "resolv.conf"
     resolver.write_text(resolver_text, encoding="utf-8")
     resolver.chmod(0o600)
 
@@ -151,17 +163,24 @@ def main() -> int:
     data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     scratch = Path(data["workspaces"][0])
     sandbox_work = "/tmp/csa-work"
-    internals = scratch / ".csa"
+    runtime_dir = Path(data.get("runtime_dir") or scratch.parent / "inspect-runtime")
+    internals = runtime_dir
     home = sandbox_work + "/.csa/home"
     gitconfig = internals / "gitconfig"
     share_network = bool(data.get("share_network"))
+    mountpoint = scratch / ".csa"
+    if os.path.lexists(mountpoint) and (mountpoint.is_symlink() or not mountpoint.is_dir()):
+        print("inspect scratch .csa mountpoint must be a real directory", file=sys.stderr)
+        return 125
     parent_resolver = ""
     if data["network"] == "egress" and share_network:
         try:
             parent_resolver = _shared_resolver()
-            if not internals.is_dir() or not (internals / "home").is_dir() or not (internals / "gh").is_dir():
+            if not internals.is_dir() or internals.is_symlink() or not (internals / "home").is_dir() or not (internals / "gh").is_dir():
                 raise RuntimeError("Codex inspect scratch support directories were not prepared")
-            if not gitconfig.is_file() or not (internals / "resolv.conf").is_file():
+            if (not gitconfig.is_file() or gitconfig.is_symlink()
+                    or not (internals / "resolv.conf").is_file()
+                    or (internals / "resolv.conf").is_symlink()):
                 raise RuntimeError("Codex inspect scratch support files were not prepared")
             if (internals / "resolv.conf").read_text(encoding="utf-8") != parent_resolver:
                 raise RuntimeError("Codex inspect resolver changed after launch setup")
@@ -196,13 +215,11 @@ def main() -> int:
             print(f"inspect egress DNS forwarding unavailable: {exc}", file=sys.stderr)
             return 125
     if not share_network:
-        os.makedirs(internals, mode=0o700, exist_ok=True)
-        os.makedirs(internals / "home", mode=0o700, exist_ok=True)
-        gitconfig.write_text("[safe]\n\tdirectory = *\n", encoding="utf-8")
-        os.chmod(gitconfig, 0o600)
-        os.makedirs(internals / "gh", mode=0o700, exist_ok=True)
-        resolv.write_text(f"nameserver {dns_address}\n", encoding="utf-8")
-        os.chmod(resolv, 0o600)
+        try:
+            prepare_runtime(runtime_dir, f"nameserver {dns_address}\n")
+        except Exception as exc:
+            print(f"inspect runtime support files could not be prepared: {exc}", file=sys.stderr)
+            return 125
     scratch_source = str(scratch)
     if share_network:
         try:
@@ -215,10 +232,15 @@ def main() -> int:
             "--proc", "/proc", "--dev", "/dev"]
     argv += ["--tmpfs", "/tmp", "--tmpfs", "/run", "--dir", sandbox_work,
              "--bind", scratch_source, sandbox_work]
-    argv += ["--tmpfs", str(Path.home()), "--tmpfs", home]
+    argv += ["--dir", sandbox_work + "/.csa", "--tmpfs", sandbox_work + "/.csa",
+             "--ro-bind", str(gitconfig), sandbox_work + "/.csa/gitconfig",
+             "--ro-bind", str(resolv), sandbox_work + "/.csa/resolv.conf",
+             "--dir", sandbox_work + "/.csa/home", "--tmpfs", home,
+             "--dir", sandbox_work + "/.csa/gh", "--tmpfs", sandbox_work + "/.csa/gh"]
+    argv += ["--tmpfs", str(Path.home())]
     if data.get("share_network"):
         argv += ["--share-net"]
-    mask_dir = Path(sandbox_work) / ".csa" if share_network else internals
+    mask_dir = Path(sys.argv[1]).parent
     mask_fd, mask_name = tempfile.mkstemp(prefix="empty-mask-", dir=mask_dir)
     os.fchmod(mask_fd, 0o400)
     os.close(mask_fd)

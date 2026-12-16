@@ -1135,8 +1135,9 @@ class CodexRuntime:
                 writable_paths=[str(inspect_requests)], uid=os.getuid(), gid=os.getgid(),
                 allow_networks=inspect.allow_networks)
             argv = networked
-            from cli_subagents.sandbox.backends.bwrap_exec import prepare_scratch
-            prepare_scratch(inspect_scratch, jobs_dir() / spec.job_id / "codex-resolv.conf")
+            from cli_subagents.sandbox.backends.bwrap_exec import prepare_runtime
+            resolver_text = (jobs_dir() / spec.job_id / "codex-resolv.conf").read_text(encoding="utf-8")
+            prepare_runtime(job / "inspect-runtime", resolver_text)
         note = WORKER_NOTE.rstrip("]\n") + (INSPECT_SCRATCH_NOTE if spec.access == "inspect" else "") + \
             WORKER_TOOLS_NOTE + (DELEGATE_NOTE if spec.can_delegate else "") + "]\n\n"
         return Launch(argv=argv, env=env, stdin=note + ("" if spec.resume_session else parent_note(spec.parent, "codex", account.home / "AGENTS.md")) + prompt, session_id=spec.resume_session, warnings=warnings)
