@@ -269,8 +269,11 @@ class BwrapBackendTests(unittest.TestCase):
     def test_pasta_dns_address_avoids_host_interface_networks(self):
         from cli_subagents.sandbox.backends import network
         result = type("Result", (), {"stdout": '[{"addr_info":[{"local":"198.18.0.5","prefixlen":24}]}]'})()
-        with patch("cli_subagents.sandbox.backends.network.subprocess.run", return_value=result):
-            self.assertEqual(network.pasta_dns_address("/usr/bin/ip"), "198.18.1.1")
+        routes = type("Result", (), {"stdout": '[{"dst":"198.18.1.0/24"}]'})()
+        def run(argv, **kwargs):
+            return routes if "route" in argv else result
+        with patch("cli_subagents.sandbox.backends.network.subprocess.run", side_effect=run):
+            self.assertEqual(network.pasta_dns_address("/usr/bin/ip"), "198.18.2.1")
 
     def test_network_isolation_fails_closed_without_namespace_tools(self):
         from cli_subagents.sandbox.backends import network

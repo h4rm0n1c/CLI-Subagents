@@ -46,11 +46,21 @@ def pasta_dns_address(ip: str) -> str:
         networks = [ipaddress.ip_interface(item["local"] + "/" + str(item["prefixlen"])).network
                     for row in rows for item in row.get("addr_info", []) if item.get("local")
                     and ipaddress.ip_address(item["local"]).version == 4]
-        for third in range(0, 2):
-            for fourth in range(1, 255):
-                candidate = ipaddress.ip_address(f"198.18.{third}.{fourth}")
-                if not any(candidate in network for network in networks):
-                    return str(candidate)
+        routes = subprocess.run([ip, "-j", "route", "show", "table", "all"], check=True,
+                                capture_output=True, text=True, timeout=5)
+        for row in json.loads(routes.stdout):
+            destination = row.get("dst")
+            if destination and destination != "default":
+                try:
+                    networks.append(ipaddress.ip_network(destination, strict=False))
+                except ValueError:
+                    continue
+        for second in (18, 19):
+            for third in range(256):
+                for fourth in range(1, 255):
+                    candidate = ipaddress.ip_address(f"198.{second}.{third}.{fourth}")
+                    if not any(candidate in network for network in networks):
+                        return str(candidate)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
         raise PolicyError(f"inspect could not select an unused pasta DNS address: {exc}") from exc
     raise PolicyError("inspect could not find an unused virtual pasta DNS address in 198.18.0.0/15")
