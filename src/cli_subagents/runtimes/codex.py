@@ -325,6 +325,18 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
+def system_codex_config_present(root: Path = Path("/etc/codex")) -> bool:
+    """Fail closed if machine-wide Codex hooks, config or requirements are installed."""
+    if not os.path.lexists(root):
+        return False
+    if root.is_symlink() or not root.is_dir():
+        return True
+    for folder, dirs, files in os.walk(root, followlinks=False):
+        if files or any((Path(folder) / name).is_symlink() for name in dirs):
+            return True
+    return False
+
+
 def reasoning_summary_args(config: RuntimeConfig, files: list[Path]) -> list[str]:
     """Request summaries unless the user's Codex config already chooses their detail."""
 
@@ -1034,21 +1046,32 @@ class CodexRuntime:
         resume = bool(spec.resume_session)
         inspect_home = None
         inspect_scratch = None
+        inspect_cwd = None
         inspect_requests = None
         inspect_network_marker = None
         if spec.access == "inspect":
             if not spec.sandbox_backend or spec.sandbox_backend.get("name") != "bwrap":
                 raise RuntimeError("inspect requires the Linux bwrap backend")
-            if any(Path(item).exists() for item in ("/etc/codex/hooks.json", "/etc/codex/requirements.toml")):
-                raise RuntimeError("inspect cannot isolate Codex system hooks; remove or disable the system hook source")
+            if system_codex_config_present():
+                raise RuntimeError("inspect cannot isolate machine-wide Codex configuration in /etc/codex; "
+                                   "remove or disable that configuration")
             job = jobs_dir() / spec.job_id
             inspect_home = job / "codex-home"
             inspect_scratch = job / "inspect-scratch"
+            inspect_cwd = job / "inspect-cwd"
             inspect_requests = job / "inspect-requests"
             inspect_host_tmp = job / "host-tmp"
             inspect_network_marker = secrets.token_hex(24)
             make_private_dir(inspect_home)
             inspect_scratch.mkdir(mode=0o700, exist_ok=True)
+            if spec.resume_session and os.path.lexists(inspect_scratch / ".codex"):
+                raise RuntimeError("cannot resume inspect Codex job because scratch contains a .codex directory")
+            if os.path.lexists(inspect_cwd):
+                if inspect_cwd.is_symlink() or not inspect_cwd.is_dir() or any(inspect_cwd.iterdir()):
+                    raise RuntimeError("inspect Codex working directory is not an empty csa-controlled directory")
+            else:
+                inspect_cwd.mkdir(mode=0o500)
+            inspect_cwd.chmod(0o500)
             make_private_dir(inspect_requests)
             inspect_host_tmp.mkdir(mode=0o700, exist_ok=True)
             # Only the host Codex process receives the account login. Shells are
@@ -1073,11 +1096,11 @@ class CodexRuntime:
             # `-C` only as an option of `exec` itself, before `resume` (codex-cli 0.172.0,
             # codex-rs/exec/src/lib.rs thread_resume_params_from_config). A continuation can
             # have moved to another folder, so always name the job's folder.
-            argv += ["-C", "/tmp/csa-work" if spec.access == "inspect" else str(inspect_scratch or spec.cwd),
+            argv += ["-C", str(inspect_cwd) if spec.access == "inspect" else str(inspect_scratch or spec.cwd),
                      "resume", str(spec.resume_session)]
         argv += ["--json", "--skip-git-repo-check", *self._auth_args(account), *self._access_args(spec.access, resume)]
         if not resume:
-            argv += ["-C", "/tmp/csa-work" if spec.access == "inspect" else str(inspect_scratch or spec.cwd)]
+            argv += ["-C", str(inspect_cwd) if spec.access == "inspect" else str(inspect_scratch or spec.cwd)]
             if spec.access != "inspect":
                 for directory in spec.add_dirs:
                     argv += ["--add-dir", directory]

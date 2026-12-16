@@ -578,6 +578,11 @@ class InspectPlumbingTests(unittest.TestCase):
             result = codex_inspect_hook.handle({"tool_name": "Bash", "tool_input": {
                 "command": "pwd", "workdir": "/tmp/csa-work"}, "cwd": "/repo"}, "job")
         self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["workdir"], "/tmp/csa-work")
+        with patch("cli_subagents.codex_inspect_hook._host_cwd", return_value="/host/inspect-cwd"), \
+             patch("cli_subagents.codex_inspect_hook._request", return_value="wrapped"):
+            result = codex_inspect_hook.handle({"tool_name": "Bash", "tool_input": {"command": "pwd"},
+                                                "cwd": "/host/inspect-cwd"}, "job")
+        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["cwd"], "/tmp/csa-work")
         self.assertEqual(codex_inspect_hook.handle({"tool_name": "Read", "tool_input": {}}, "job")["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_codex_inspect_request_requires_and_preserves_only_its_marker(self):

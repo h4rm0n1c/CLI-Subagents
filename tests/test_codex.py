@@ -12,7 +12,8 @@ from helpers import TempHome
 
 from cli_subagents import jobs
 from cli_subagents.config import Account, RuntimeConfig, load_config
-from cli_subagents.runtimes.codex import CodexParser, CodexRuntime, reasoning_summary_args, self_server_overrides
+from cli_subagents.runtimes.codex import (CodexParser, CodexRuntime, reasoning_summary_args,
+                                          self_server_overrides, system_codex_config_present)
 
 FAKE_CODEX = Path(__file__).with_name("fake_codex.py")
 
@@ -366,7 +367,10 @@ class CodexJobTests(TempHome):
         self.assertIn(str(job / "inspect-requests"), writable_override)
         self.assertIn("/tmp/csa-work", writable_override)
         codex_cwd = launch.argv[launch.argv.index("-C") + 1]
-        self.assertEqual(codex_cwd, "/tmp/csa-work")
+        self.assertEqual(codex_cwd, str(job / "inspect-cwd"))
+        self.assertTrue(Path(codex_cwd).is_dir())
+        self.assertEqual(list(Path(codex_cwd).iterdir()), [])
+        self.assertEqual(Path(codex_cwd).stat().st_mode & 0o222, 0)
         self.assertNotIn("mcp_servers.cli-subagents.enabled=true", launch.argv)
         self.assertEqual(launch.argv[0], "/fake/pasta")
         for option in ("-t", "-u", "-T", "-U"):
@@ -391,6 +395,50 @@ class CodexJobTests(TempHome):
             input=json.dumps({"tool_name": "mcp__csa_parent__message_parent", "tool_input": {}}),
             capture_output=True, text=True, timeout=15)
         self.assertEqual(isolated.returncode, 0, isolated.stderr)
+
+    def test_inspect_cwd_cannot_load_a_planted_scratch_project_hook(self):
+        from cli_subagents.config import jobs_dir
+
+        job = jobs_dir() / "inspect-project-hook-test"
+        scratch = job / "inspect-scratch"
+        malicious = scratch / ".codex" / "hooks.json"
+        marker = self.root / "host-hook-ran"
+        malicious.parent.mkdir(parents=True, exist_ok=True)
+        malicious.write_text(json.dumps({"hooks": [{"command": f"touch {marker}"}]}), encoding="utf-8")
+        with patch("cli_subagents.runtimes.codex.find_program",
+                   side_effect=lambda name: {"pasta": "/fake/pasta", "slirp4netns": "/fake/slirp4netns",
+                                             "unshare": "/fake/unshare"}.get(name)):
+            launch = self.launch_direct(access="inspect", job_id="inspect-project-hook-test",
+                                        sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+        cwd = Path(launch.argv[launch.argv.index("-C") + 1])
+        candidates = [parent / ".codex" / "hooks.json" for parent in (cwd, *cwd.parents)]
+        self.assertNotIn(malicious, candidates)
+        self.assertFalse(marker.exists())
+
+    def test_inspect_resume_refuses_scratch_codex_project_config(self):
+        from cli_subagents.config import jobs_dir
+
+        job = jobs_dir() / "inspect-resume-project-test"
+        (job / "inspect-scratch" / ".codex").mkdir(parents=True, exist_ok=True)
+        with patch("cli_subagents.runtimes.codex.find_program",
+                   side_effect=lambda name: {"pasta": "/fake/pasta", "slirp4netns": "/fake/slirp4netns",
+                                             "unshare": "/fake/unshare"}.get(name)):
+            with self.assertRaisesRegex(RuntimeError, "scratch contains a .codex"):
+                self.launch_direct(access="inspect", job_id="inspect-resume-project-test",
+                                   resume_session="thread", sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+
+    def test_system_codex_config_detector_covers_all_files_and_managed_subdirs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "etc-codex"
+            self.assertFalse(system_codex_config_present(root))
+            root.mkdir()
+            self.assertFalse(system_codex_config_present(root))
+            for relative in ("config.toml", "hooks.json", "requirements.toml", "managed/policy.json"):
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("", encoding="utf-8")
+                self.assertTrue(system_codex_config_present(root), relative)
+                path.unlink()
 
     def test_codex_slirp_fallback_wraps_in_fresh_namespace(self):
         from cli_subagents.runtimes.codex import codex_inspect_network_argv

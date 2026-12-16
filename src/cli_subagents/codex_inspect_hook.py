@@ -35,7 +35,7 @@ def handle(payload: dict, job_id: str) -> dict | None:
         line = tool.get("command")
         if not isinstance(line, str) or not line.strip():
             return _deny("shell command is missing")
-        cwd = str(tool.get("cwd") or tool.get("workdir") or payload.get("cwd") or os.getcwd())
+        cwd = str(tool.get("cwd") or tool.get("workdir") or "/tmp/csa-work")
         try:
             translated_cwd = _host_cwd(job_id, cwd)
             wrapped = _request(job_id, line, cwd, dict(os.environ), 0)
