@@ -131,21 +131,6 @@ def _overlap(path: str, root: str) -> bool:
 
 
 def _secret_paths(policy: Policy, grants: list[str]) -> list[str]:
-    from cli_subagents.agy_review.paths import HOME_SECRETS, SECRET_DIRS
+    from cli_subagents.sandbox.policy import inspect_credential_roots
 
-    home = Path.home()
-    values = [*(str(home / name) for name in HOME_SECRETS),
-              *(str(home / name) for name in SECRET_DIRS),
-              *(str(home / name) for name in (".config/gh", ".config/gcloud", ".config/opencode",
-                  ".local/share/opencode", ".claude", ".codex", ".gemini", ".cargo/credentials",
-                  ".cargo/credentials.toml", ".ssh", ".gnupg", ".docker", ".aws", ".azure", ".kube",
-                  ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".local/share/keyrings"))]
-    try:
-        values += [str(path) for path in home.glob(".claude*")]
-        values += [str(path) for path in (home / ".cargo").glob("credentials*")]
-    except OSError:
-        pass
-    values += [str(home / name) for name in (".config/chromium", ".config/BraveSoftware/Brave-Browser",
-        ".config/microsoft-edge", ".config/opera", ".config/vivaldi", ".local/share/konqueror")]
-    values += [policy.token_file] if policy.token_file else []
-    return list(dict.fromkeys(str(Path(item).expanduser().absolute()) for item in values if item))
+    return inspect_credential_roots(dict(os.environ), policy.token_file)

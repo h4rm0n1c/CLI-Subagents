@@ -507,6 +507,36 @@ def opencode_db_paths(env: dict[str, str] | None = None, cwd: str | None = None)
     return _unique(result)
 
 
+def inspect_credential_roots(env: dict[str, str] | None = None, token_file: str = "") -> list[str]:
+    """Canonical host paths that inspect host tools and sandbox reads must hide."""
+    from cli_subagents.agy_review.paths import HOME_SECRETS, SECRET_DIRS
+
+    effective = dict(os.environ)
+    if env is not None:
+        effective.update(env)
+    user = Path.home()
+    roots: list[Path] = [Path(value) for value in private_roots()]
+    roots.extend(user / value for value in (*HOME_SECRETS, *SECRET_DIRS))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLI_SUBAGENTS_HOME"):
+        value = effective.get(name)
+        if value:
+            roots.append(Path(os.path.expandvars(value)).expanduser())
+    xdg_config = effective.get("XDG_CONFIG_HOME") or str(user / ".config")
+    xdg_data = effective.get("XDG_DATA_HOME") or str(user / ".local" / "share")
+    roots.extend((Path(xdg_config) / "gh", Path(xdg_config) / "gcloud", Path(xdg_config) / "opencode",
+                  Path(xdg_config) / "git" / "credentials", Path(xdg_data) / "opencode"))
+    roots.extend(Path(value) for value in _toolchain_credential_denials(effective))
+    roots.extend(Path(value) for value in opencode_db_paths(effective))
+    if token_file:
+        roots.append(Path(token_file).expanduser())
+    try:
+        roots.extend(user.glob(".claude*"))
+        roots.extend((user / ".cargo").glob("credentials*"))
+    except OSError:
+        pass
+    return _unique(_real(path) for path in roots)
+
+
 def resolve_program(argv: list[str], env: dict[str, str], cwd: str | Path | None = None) -> list[str]:
     """argv with an absolute program path: the container is started by path, not by PATH search.
 
@@ -585,30 +615,18 @@ def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, 
                    extra_toolchains: list[str] | None = None, network_marker: str = "",
                    allow_networks: list[str] | None = None) -> Policy:
     """Build inspect's single-scratch policy with explicit read-only grants."""
-    from cli_subagents.agy_review.paths import HOME_SECRETS, secret_reason
+    from cli_subagents.agy_review.paths import secret_reason
 
     writable = _real(scratch)
     if not Path(writable).is_dir():
         raise PolicyError("inspect scratch folder is missing")
     roots = _unique(_real(value) for value in read_roots)
-    secret_roots = [str(Path.home() / name) for name in (*HOME_SECRETS, ".ssh", ".gnupg", ".aws", ".azure",
-                    ".kube", ".docker", ".claude", ".codex", ".gemini", ".cli-subagents",
-                    ".config/gh", ".config/opencode", ".local/share/opencode", ".local/share/keyrings",
-                    ".password-store", ".npmrc", ".pypirc", ".netrc", ".git-credentials",
-                    ".cargo/credentials", ".cargo/credentials.toml")]
-    # Prefix-style credential locations and browser profiles are not all
-    # enumerable in agy_review's cross-platform exact-name table.
     user_home = Path.home()
-    try:
-        secret_roots.extend(str(path) for path in user_home.glob(".claude*"))
-        secret_roots.extend(str(path) for path in (user_home / ".cargo").glob("credentials*"))
-    except OSError:
-        pass
-    secret_roots.extend(str(user_home / name) for name in (
+    secret_roots = inspect_credential_roots(env, token_file)
+    secret_roots.extend(_real(user_home / name) for name in (
         ".config/chromium", ".config/BraveSoftware/Brave-Browser", ".config/microsoft-edge",
         ".config/opera", ".config/vivaldi", ".local/share/konqueror"))
-    if token_file:
-        secret_roots.append(_real(token_file))
+    secret_roots = _unique(secret_roots)
     for grant in roots:
         if _is_root(grant):
             raise PolicyError("inspect will not expose a filesystem root")

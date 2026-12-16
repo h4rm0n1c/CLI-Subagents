@@ -815,13 +815,8 @@ class OpenCodeRuntime:
             ])
             if spec.access == "inspect":
                 secret_paths.append(str(job))
-                secret_paths += [str(Path.home() / value) for value in (
-                    ".ssh", ".gnupg", ".config/gh", ".git-credentials", ".netrc", ".docker", ".aws",
-                    ".azure", ".config/gcloud", ".kube", ".npmrc", ".pypirc", ".cargo/credentials",
-                    ".cargo/credentials.toml", ".claude", ".codex", ".cli-subagents", ".config/opencode",
-                    ".local/share/opencode", ".gemini", ".local/share/keyrings", ".password-store")]
-                if load_config().inspect.github_token_file:
-                    secret_paths.append(str(load_config().inspect.github_token_file))
+                token_file = str(load_config().inspect.github_token_file or "")
+                secret_paths.extend(sandbox_policy.inspect_credential_roots(effective_env, token_file))
                 secret_paths.extend(grants.denied)
                 secret_paths = sandbox_policy._unique(secret_paths)
             context = write_context(job / "review-context.json", {
