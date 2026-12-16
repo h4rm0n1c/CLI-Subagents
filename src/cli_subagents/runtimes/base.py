@@ -15,7 +15,7 @@ from cli_subagents.config import Account, RuntimeConfig
 
 # Antigravity model names end in their reasoning effort; peek and cost accounting strip it.
 EFFORT_SUFFIX_RE = re.compile(r"-(minimal|low|medium|high|xhigh|max)$")
-ACCESS_LEVELS = ("read", "edit", "full")
+ACCESS_LEVELS = ("read", "inspect", "edit", "full")
 
 # Outcomes a finished attempt can have.
 SUCCESS = "success"

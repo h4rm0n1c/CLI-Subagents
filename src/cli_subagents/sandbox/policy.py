@@ -581,6 +581,63 @@ def command_policy(workspaces: list[str], env: dict[str, str], *,
                   protected_names=list(PROTECTED_NAMES), workspace_ids=identities)
 
 
+def inspect_policy(scratch: str, read_roots: list[str], env: dict[str, str], *, token_file: str = "",
+                   extra_toolchains: list[str] | None = None) -> Policy:
+    """Build inspect's single-scratch policy with explicit read-only grants."""
+    from cli_subagents.agy_review.paths import HOME_SECRETS, secret_reason
+
+    writable = _real(scratch)
+    if not Path(writable).is_dir():
+        raise PolicyError("inspect scratch folder is missing")
+    roots = _unique(_real(value) for value in read_roots)
+    secret_roots = [str(Path.home() / name) for name in (*HOME_SECRETS, ".ssh", ".gnupg", ".aws", ".azure",
+                    ".kube", ".docker", ".claude", ".codex", ".gemini", ".cli-subagents",
+                    ".config/gh", ".config/opencode", ".local/share/opencode", ".local/share/keyrings",
+                    ".password-store", ".npmrc", ".pypirc", ".netrc", ".git-credentials",
+                    ".cargo/credentials", ".cargo/credentials.toml")]
+    if token_file:
+        secret_roots.append(_real(token_file))
+    for grant in roots:
+        if _is_root(grant):
+            raise PolicyError("inspect will not expose a filesystem root")
+        if not Path(grant).is_dir():
+            raise PolicyError(f"inspect read grant must be an existing directory: {grant}")
+        if any(_inside(grant, secret) or _inside(secret, grant) for secret in secret_roots):
+            raise PolicyError(f"inspect read grant overlaps a credential path: {grant}")
+    denied = list(secret_roots)
+    count = 0
+    for root in roots:
+        if not Path(root).exists():
+            raise PolicyError(f"inspect read grant is missing: {root}")
+        for folder, dirs, files in os.walk(root, followlinks=False):
+            for name in list(dirs):
+                path = str(Path(folder) / name)
+                if Path(path).is_symlink() or not _inside(_real(path), root):
+                    dirs.remove(name)
+                elif secret_reason(path, [str(Path.home())], trusted=root):
+                    denied.append(path)
+                    dirs.remove(name)
+            for name in files:
+                count += 1
+                if count > 250_000:
+                    raise PolicyError("inspect read grant has too many files to check for secrets; narrow it")
+                path = str(Path(folder) / name)
+                if secret_reason(path, [str(Path.home())], trusted=root):
+                    denied.append(path)
+    user = Path.home()
+    toolchains = [*toolchain_dirs(env), *python_dirs(), str(user / ".rustup"), str(user / ".cargo" / "bin"),
+                  str(user / ".local" / "bin"), *(extra_toolchains or [])]
+    safe_toolchains = []
+    for value in _unique(_real(path) for path in toolchains if path):
+        if _is_root(value) or any(_inside(value, secret) or _inside(secret, value) for secret in secret_roots):
+            continue
+        if Path(value).exists():
+            safe_toolchains.append(value)
+    readonly = _unique([*roots, *safe_toolchains])
+    return Policy([writable], readonly=readonly, denied=_unique(denied), inspect=True,
+                  token_file=_real(token_file) if token_file else "")
+
+
 def host_environment(env: dict[str, str], workspaces: list[str]) -> dict[str, str]:
     """Host tools must never resolve executables from command-writable folders."""
 

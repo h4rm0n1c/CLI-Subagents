@@ -22,7 +22,7 @@ from cli_subagents.errors import ToolError
 # (RUNTIMES, NAME_RE) and cli_subagents.runtimes.base.ACCESS_LEVELS; command functions import the
 # real modules when they run.
 RUNTIMES = ("claude", "codex", "antigravity", "opencode")
-ACCESS_LEVELS = ("read", "edit", "full")
+ACCESS_LEVELS = ("read", "inspect", "edit", "full")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -925,7 +925,7 @@ def build_parser(*, full_commands: bool = True) -> argparse.ArgumentParser:
                          "With --watch: no limit unless given.")
     message.add_argument("--text-file", metavar="PATH", help="Read the message from this UTF-8 file (kept as is).")
     message.add_argument("--access", choices=ACCESS_LEVELS,
-                         help="Continue with this access (read, edit, or full only when the user asked). Pauses a "
+                         help="Continue with this access (read, inspect, edit, or full only when the user asked). Pauses a "
                          "running job first.")
     message.add_argument("--cwd", metavar="PATH", help="Continue in this project folder (Claude Code and Codex jobs). "
                          "Pauses a running job first.")

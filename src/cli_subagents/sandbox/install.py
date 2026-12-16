@@ -715,6 +715,13 @@ def status(settings: SandboxSettings) -> dict[str, Any]:
     """What `csa doctor` shows. Signatures and the probe are skipped when the sandbox is off."""
 
     current, why = state(settings)
+    try:
+        from cli_subagents.sandbox.backends import get_backend
+        inspect_backend = get_backend("bwrap")
+        inspect_ready, inspect_reason = inspect_backend.availability()
+        inspect_info = inspect_backend.ready(settings) if inspect_ready else None
+    except Exception as exc:
+        inspect_ready, inspect_reason, inspect_info = False, str(exc), None
     executable = Path(settings.path) if settings.path else mxc.default_executable(mxc.VERSION)
     info: dict[str, Any] = {
         "state": current, "reason": why, "version": mxc.VERSION, "executable": str(executable),
@@ -722,6 +729,9 @@ def status(settings: SandboxSettings) -> dict[str, Any]:
         "signatures": None, "probe": None, "probe_error": None, "problems": [],
     }
     info["claude_mode"] = settings.claude.mode
+    info["inspect_ready"] = inspect_ready
+    info["inspect_reason"] = inspect_reason
+    info["inspect_backend"] = ({"version": inspect_info.version, **inspect_info.probe} if inspect_info else None)
     problems: list[str] = info["problems"]
     if current == "off":
         return info
@@ -768,6 +778,12 @@ def describe(info: dict[str, Any]) -> list[str]:
 
     reason = str(info.get("reason") or "")
     lines = [f"Sandbox: {info['state']}. {reason[:1].upper()}{reason[1:]}."]
+    inspect = info.get("inspect_backend")
+    if info.get("inspect_ready") and inspect:
+        network = "pasta" if inspect.get("pasta") else "slirp4netns"
+        lines.append(f"  Inspect: ready ({inspect.get('version')}; user namespaces available; {network}).")
+    else:
+        lines.append(f"  Inspect: unavailable ({info.get('inspect_reason') or 'bwrap not ready'}).")
     mode = info.get("claude_mode", "off")
     if mode == "off":
         lines.append("  Claude Code main-session sandbox: off (opt in with [sandbox.claude] mode).")

@@ -36,7 +36,7 @@ EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 VERSION = 1
 MAX_BYTES = 256 * 1024
-ACCESS = ("read", "edit")
+ACCESS = ("read", "inspect", "edit")
 KINDS = ("agy", "claude", "codex")
 
 

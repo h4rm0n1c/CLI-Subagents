@@ -339,8 +339,24 @@ class CodexJobTests(TempHome):
         config = load_config().runtime("codex")
         account = config.find("c1")
         values.setdefault("access", "read")
-        spec = jobs.JobSpec(job_id="t", runtime="codex", prompt="task", cwd=str(self.project), **values)
+        spec = jobs.JobSpec(job_id=values.pop("job_id", "t"), runtime="codex", prompt="task", cwd=str(self.project), **values)
         return CodexRuntime().launch(config, account, spec, "task", {})
+
+    def test_inspect_uses_only_the_csa_command_hook(self):
+        from cli_subagents.config import jobs_dir
+
+        job = jobs_dir() / "inspect-hook-test"
+        job.mkdir(parents=True, exist_ok=True)
+        launch = self.launch_direct(access="inspect", job_id="inspect-hook-test",
+                                    sandbox_backend={"name": "bwrap", "command": ["/usr/bin/bwrap"]})
+        self.assertEqual(launch.env["CODEX_HOME"], str(job / "codex-home"))
+        overrides = [launch.argv[index + 1] for index, item in enumerate(launch.argv[:-1]) if item == "-c"]
+        hook_override = next(value for value in overrides if value.startswith("hooks.PreToolUse="))
+        self.assertIn("codex_inspect_hook.py", hook_override)
+        self.assertEqual(hook_override.count("type=\"command\""), 1)
+        self.assertIn("--dangerously-bypass-hook-trust", launch.argv)
+        self.assertIn("sandbox_workspace_write.network_access=true", launch.argv)
+        self.assertNotIn("mcp_servers.cli-subagents.enabled=true", launch.argv)
 
     def write_config_to(self, primary: Path, home: Path, report: dict) -> None:
         CodexRuntime()._write_config(primary, home, report)

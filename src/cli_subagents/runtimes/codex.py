@@ -19,15 +19,16 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tomllib
 from typing import Any
 
 from cli_subagents import accounts as pool, sync
 from cli_subagents.hosts import parent_note
-from cli_subagents.config import Account, RuntimeConfig, state_dir
+from cli_subagents.config import Account, RuntimeConfig, jobs_dir, load_config, state_dir
 from cli_subagents import mcp_translate
-from cli_subagents.fsutil import copy_exclusive, file_lock, find_program, is_link, locate_program, no_window_kwargs, same_path, write_text
+from cli_subagents.fsutil import copy_exclusive, file_lock, find_program, is_link, locate_program, make_private_dir, no_window_kwargs, same_path, write_json, write_text
 from cli_subagents.runtimes.base import (
     DELEGATE_NOTE,
     WORKER_TOOLS_NOTE,
@@ -962,6 +963,8 @@ class CodexRuntime:
             return ["--dangerously-bypass-approvals-and-sandbox"]
         if access == "read":
             return ["-c", "sandbox_mode=read-only"] if resume else ["-s", "read-only"]
+        if access == "inspect":
+            return ["-c", "sandbox_mode=workspace-write", "-c", "approval_policy=never"]
         if resume:
             return ["-c", "sandbox_mode=workspace-write", "-c", "approval_policy=on-request", "-c", "approvals_reviewer=auto_review"]
         return ["--approve-for-me"]
@@ -983,18 +986,46 @@ class CodexRuntime:
         no_nesting = self_server_overrides(files, delegate_env)
         self._attempt_account, self._attempt_home = account.name, account.home
         resume = bool(spec.resume_session)
+        inspect_home = None
+        inspect_scratch = None
+        if spec.access == "inspect":
+            if not spec.sandbox_backend or spec.sandbox_backend.get("name") != "bwrap":
+                raise RuntimeError("inspect requires the Linux bwrap backend")
+            if any(Path(item).exists() for item in ("/etc/codex/hooks.json", "/etc/codex/requirements.toml")):
+                raise RuntimeError("inspect cannot isolate Codex system hooks; remove or disable the system hook source")
+            job = jobs_dir() / spec.job_id
+            inspect_home = job / "codex-home"
+            inspect_scratch = job / "inspect-scratch"
+            make_private_dir(inspect_home)
+            inspect_scratch.mkdir(mode=0o700, exist_ok=True)
+            # Only the host Codex process receives the account login. Shells are
+            # rewritten through bwrap, whose HOME is an unrelated empty tmpfs.
+            auth = account.home / "auth.json"
+            if auth.is_file() and not os.path.lexists(inspect_home / "auth.json"):
+                os.symlink(auth.resolve(), inspect_home / "auth.json")
+            write_text(inspect_home / "config.toml", "[features]\nhooks = true\n")
+            hook_script = Path(__file__).resolve().parents[1] / "codex_inspect_hook.py"
+            hook_command = shlex.join([str(Path(os.sys.executable).resolve()), "-I", str(hook_script), spec.job_id])
+            inspect = load_config().inspect
+            from cli_subagents.sandbox import policy as sandbox_policy
+            filesystem = sandbox_policy.inspect_policy(str(inspect_scratch), [spec.cwd, *spec.add_dirs],
+                dict(os.environ), token_file=str(inspect.github_token_file) if inspect.github_token_file else "",
+                extra_toolchains=[str(path) for path in inspect.toolchain_paths])
+            write_json(job / "inspect-policy.json", {"policy": filesystem.to_dict(),
+                "backend": spec.sandbox_backend, "token_file": filesystem.token_file})
         argv = [*command, "exec"]
         if resume:
             # `codex exec resume` keeps the thread's saved folder unless `-C` names one, and takes
             # `-C` only as an option of `exec` itself, before `resume` (codex-cli 0.172.0,
             # codex-rs/exec/src/lib.rs thread_resume_params_from_config). A continuation can
             # have moved to another folder, so always name the job's folder.
-            argv += ["-C", spec.cwd, "resume", str(spec.resume_session)]
+            argv += ["-C", str(inspect_scratch or spec.cwd), "resume", str(spec.resume_session)]
         argv += ["--json", "--skip-git-repo-check", *self._auth_args(account), *self._access_args(spec.access, resume)]
         if not resume:
-            argv += ["-C", spec.cwd]
-            for directory in spec.add_dirs:
-                argv += ["--add-dir", directory]
+            argv += ["-C", str(inspect_scratch or spec.cwd)]
+            if spec.access != "inspect":
+                for directory in spec.add_dirs:
+                    argv += ["--add-dir", directory]
         elif spec.access == "edit":
             # Without explicit roots a resumed thread restores its saved writable folders, so extra
             # folders a continuation dropped would stay writable. Naming them replaces that list.
@@ -1008,7 +1039,15 @@ class CodexRuntime:
             argv += ["-c", f"web_search={_toml_value(config.web_search)}"]  # RT-33
         argv += reasoning_summary_args(config, files)
         argv += windows_sandbox_args(config, account.home, spec.access)
-        if spec.access == "edit" and config.network_access:
+        if spec.access == "inspect":
+            argv += ["-c", "sandbox_workspace_write.network_access=true", "--dangerously-bypass-hook-trust",
+                     "--disable", "code_mode", "-c", "features.hooks=true", "-c",
+                     "hooks.PreToolUse=[{matcher=\"*\",hooks=[{type=\"command\",command=" +
+                     _toml_value(hook_command) + ",timeout=15,onFailure=\"block\"}]}]"]
+            for name in configured_server_names(files):
+                if BARE_KEY_RE.fullmatch(name):
+                    argv += ["-c", f"mcp_servers.{name}.enabled=false"]
+        elif spec.access == "edit" and config.network_access:
             # Codex's workspace-write sandbox blocks network by default, on Windows (mxc) even
             # local sockets, so test runners such as VSTest hang. Claude edit jobs have network too.
             argv += ["-c", "sandbox_workspace_write.network_access=true"]
@@ -1020,8 +1059,10 @@ class CodexRuntime:
                 argv += ["-c", f"features.{feature}=false"]
         argv += _parent_overrides(spec.job_id)
         env = self.account_env(config, account)
+        if inspect_home is not None:
+            env["CODEX_HOME"] = str(inspect_home)
         warnings: list[str] = []
-        shared = parent_mcp(config, spec, files, env)
+        shared = parent_mcp(config, spec, files, env) if spec.access != "inspect" else None
         if shared:
             argv += shared.overrides
             env.update(shared.env)  # values reach the servers by variable name, never on the command line

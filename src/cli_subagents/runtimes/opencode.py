@@ -757,12 +757,12 @@ class OpenCodeRuntime:
         make_private_dir(folder)
         context: Path | None = None
         reviewers: list[dict[str, Any]] = []
-        if spec.access in ("read", "edit"):
+        if spec.access in ("read", "edit", "inspect"):
             from cli_subagents.sandbox import policy as sandbox_policy
 
             effective_env = dict(os.environ) if env is None else env
             # The shared reviewer chain handles what the fixed rules cannot settle.
-            reviewers = build_chain(config, job, warnings)
+            reviewers = build_chain(config, job, warnings) if spec.access in ("read", "edit") else []
             parent = spec.parent or {}
             # The gate and reviewers are on the host, outside every command grant.
             records = job
@@ -774,8 +774,17 @@ class OpenCodeRuntime:
                 for key, value in effective_env.items():
                     if key.upper().startswith(("OPENCODE_", "XDG_")):
                         sandbox_env[key] = value
-                grants = sandbox_policy.command_policy([spec.cwd, *spec.add_dirs], sandbox_env)
-                grants.readonly.append(str(job / "sandbox-bin"))
+                if spec.access == "inspect":
+                    from cli_subagents.config import load_config
+                    scratch = job / "inspect-scratch"
+                    scratch.mkdir(mode=0o700, exist_ok=True)
+                    inspect = load_config().inspect
+                    grants = sandbox_policy.inspect_policy(str(scratch), [spec.cwd, *spec.add_dirs], sandbox_env,
+                        token_file=str(inspect.github_token_file) if inspect.github_token_file else "",
+                        extra_toolchains=[str(path) for path in inspect.toolchain_paths])
+                else:
+                    grants = sandbox_policy.command_policy([spec.cwd, *spec.add_dirs], sandbox_env)
+                    grants.readonly.append(str(job / "sandbox-bin"))
                 host_paths = sandbox_policy._unique([
                     *sandbox_policy.host_paths((spec.sandbox_backend or {}).get("command") or []),
                     *sandbox_policy.host_paths(self.find_binary(config) or []),
@@ -792,6 +801,17 @@ class OpenCodeRuntime:
                 str(Path(xdg_config) / "opencode" / "service.json"),
                 *sandbox_policy.opencode_db_paths(effective_env, spec.cwd),
             ])
+            if spec.access == "inspect":
+                secret_paths.append(str(job))
+                secret_paths += [str(Path.home() / value) for value in (
+                    ".ssh", ".gnupg", ".config/gh", ".git-credentials", ".netrc", ".docker", ".aws",
+                    ".azure", ".config/gcloud", ".kube", ".npmrc", ".pypirc", ".cargo/credentials",
+                    ".cargo/credentials.toml", ".claude", ".codex", ".cli-subagents", ".config/opencode",
+                    ".local/share/opencode", ".gemini", ".local/share/keyrings", ".password-store")]
+                if load_config().inspect.github_token_file:
+                    secret_paths.append(str(load_config().inspect.github_token_file))
+                secret_paths.extend(grants.denied)
+                secret_paths = sandbox_policy._unique(secret_paths)
             context = write_context(job / "review-context.json", {
                 "version": 1, "job": spec.job_id, "task": spec.prompt, "access": spec.access, "sandbox": bool(spec.sandbox),
                 **({"sandbox_kind": (spec.sandbox_backend or {}).get("name", "mxc"), "sandbox_network": False, "sandbox_mode": "command",
@@ -813,7 +833,7 @@ class OpenCodeRuntime:
                                                permissions=self._permissions(spec),
                                                # A project or user plugin can't take this id and displace csa's.
                                                plugin_id="cli-subagents.worker." + secrets.token_hex(12),
-                                               guarded=spec.access in ("read", "edit"),
+                guarded=spec.access in ("read", "edit", "inspect"),
                                                review_seconds=REVIEW_HOOK_SECONDS if reviewers else 10,
                                                sandbox=bool(spec.sandbox))
         write_text(folder / "package.json", '{"name":"cli-subagents-worker","type":"module","main":"server.js"}\n')
@@ -859,7 +879,7 @@ class OpenCodeRuntime:
         # v2 chooses PWD before process.cwd(); a stale parent-shell PWD would
         # otherwise move the worker away from the scope the gate checks.
         env["PWD"] = str(Path(spec.cwd).resolve())
-        guarded = spec.access in ("read", "edit")
+        guarded = spec.access in ("read", "edit", "inspect")
         if guarded:
             # Project opencode.json/.opencode (in the cwd and every parent) can add
             # plugins, MCP commands and models that run outside the gate
@@ -912,7 +932,8 @@ class OpenCodeRuntime:
         if skills:
             generated["skills"] = list(dict.fromkeys(skills))
         plugin = self._plugin(config, spec, model, variant, warnings, env=env, read_paths=read_paths)
-        generated["plugins"] = [*(generated.get("plugins") or []), str(plugin)]
+        generated["plugins"] = ([str(plugin)] if spec.access == "inspect"
+                                 else [*(generated.get("plugins") or []), str(plugin)])
         # Guarded jobs don't get the parent's other MCP servers: the gate denies their tools.
         # Servers from the user's global OpenCode config still start, and are denied the same way.
         servers = {} if guarded else self._parent_servers(config, spec, warnings)
@@ -924,7 +945,7 @@ class OpenCodeRuntime:
         existing_mcp = dict(existing_mcp) if isinstance(existing_mcp, dict) else {}
         native = existing_mcp.get("servers")
         # Inline v1-shaped server dictionaries are accepted by v2 too.
-        own = dict(native) if isinstance(native, dict) else existing_mcp
+        own = {} if spec.access == "inspect" else (dict(native) if isinstance(native, dict) else existing_mcp)
         for name, entry in translated.servers.items():
             if name == PARENT_SERVER or name not in own:
                 own[name] = entry
@@ -937,7 +958,7 @@ class OpenCodeRuntime:
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(generated, ensure_ascii=False)
         env["CLI_SUBAGENTS_DEPTH"] = str(spec.depth)
         env["CLI_SUBAGENTS_JOB_ID"] = spec.job_id
-        gate_note = (SANDBOX_GATE_NOTE if spec.sandbox else GATE_NOTE) if spec.access in ("read", "edit") else ""
+        gate_note = (SANDBOX_GATE_NOTE if spec.sandbox else GATE_NOTE) if spec.access in ("read", "edit", "inspect") else ""
         # RT-35: gate on the model the plugin will select, not only the explicit one.
         note = WORKER_NOTE + (STATUS_NOTE if thinks_aloud(effective_model(config, model, generated)) else "") \
             + WORKER_TOOLS_NOTE + gate_note + "]\n\n"

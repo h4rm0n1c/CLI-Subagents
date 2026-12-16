@@ -43,17 +43,22 @@ def prepare(event: dict[str, Any], context_path: Path) -> dict[str, str]:
         raise PolicyError("shell cwd is a network or device path outside the writable workspaces")
     policy.verify_workspaces(base_policy.workspaces, base_policy.workspace_ids)
     cwd = policy._real(cwd)
-    if not any(policy._inside(cwd, root) for root in base_policy.workspaces):
-        raise PolicyError("shell cwd is outside the writable workspaces")
+    allowed_cwds = [*base_policy.workspaces, *(base_policy.readonly if base_policy.inspect else [])]
+    if not any(policy._inside(cwd, root) for root in allowed_cwds):
+        raise PolicyError("shell cwd is outside the scratch and read-only grants")
     milliseconds = event.get("timeout", 0)
     if isinstance(milliseconds, bool) or not isinstance(milliseconds, (float, int)) or not math.isfinite(milliseconds) or milliseconds < 0:
         raise PolicyError("invalid shell timeout")
-    records: list[dict[str, Any]] = []
-    answer = opencode_review.run(json.dumps({"tool": "shell", "input": {"command": line, "cwd": cwd}}).encode(),
-                                 context_path, on_record=records.append)
-    if answer.get("decision") != "auto_approve" or not records:
-        raise PolicyError(answer.get("reason") or "shell command denied")
-    network = Network.EGRESS if records[-1].get("source") in ("reviewer", "cache") else Network.LOOPBACK
+    inspect = context.get("access") == "inspect"
+    if inspect:
+        network = Network.EGRESS
+    else:
+        records: list[dict[str, Any]] = []
+        answer = opencode_review.run(json.dumps({"tool": "shell", "input": {"command": line, "cwd": cwd}}).encode(),
+                                     context_path, on_record=records.append)
+        if answer.get("decision") != "auto_approve" or not records:
+            raise PolicyError(answer.get("reason") or "shell command denied")
+        network = Network.EGRESS if records[-1].get("source") in ("reviewer", "cache") else Network.LOOPBACK
     raw_env = event.get("env")
     if not isinstance(raw_env, dict):
         raise PolicyError("shell environment must be an object")
@@ -77,16 +82,19 @@ def prepare(event: dict[str, Any], context_path: Path) -> dict[str, str]:
             raise PolicyError("the shell must be an absolute executable path")
         command = Command([shell, "-c", line], cwd, env, network, milliseconds / 1000)
     # SBX-22: discover Programs/NuGet read grants from the host env before filtering.
-    fresh = policy.command_policy(base_policy.workspaces, host_discovery_env(env),
-                                  expected_ids=base_policy.workspace_ids)
-    effective_policy = Policy(
+    if inspect:
+        effective_policy = base_policy
+    else:
+        fresh = policy.command_policy(base_policy.workspaces, host_discovery_env(env),
+                                      expected_ids=base_policy.workspace_ids)
+        effective_policy = Policy(
         workspaces=base_policy.workspaces,
         readonly=policy._unique([*base_policy.readonly, *fresh.readonly]),
         denied=policy._unique([*base_policy.denied, *fresh.denied]),
         pinned=policy._unique([*base_policy.pinned, *fresh.pinned]),
         protected_names=policy._unique([*base_policy.protected_names, *fresh.protected_names]),
-        workspace_ids=base_policy.workspace_ids or fresh.workspace_ids,
-    )
+            workspace_ids=base_policy.workspace_ids or fresh.workspace_ids,
+        )
     request = folder / ("command-" + secrets.token_hex(16) + ".json")
     write_json(request, {"version": 1, "policy": effective_policy.to_dict(), "command": command.to_dict(),
                          "backend": settings["backend"]})

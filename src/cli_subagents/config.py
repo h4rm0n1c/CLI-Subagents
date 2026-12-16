@@ -327,12 +327,19 @@ class SandboxSettings:
 
 
 @dataclass
+class InspectSettings:
+    github_token_file: Path | None = None
+    toolchain_paths: list[Path] = field(default_factory=list)
+
+
+@dataclass
 class Config:
     runtimes: dict[str, RuntimeConfig]
     job_retention_days: int = 7
     max_depth: int = 1
     max_jobs: int | None = None  # cap on running jobs across all runtimes
     sandbox: SandboxSettings = field(default_factory=SandboxSettings)
+    inspect: InspectSettings = field(default_factory=InspectSettings)
     reviewers: list[ReviewerEntry] | None = None  # [review] reviewers: the shared review chain
     # Load-time warnings (M1): shared account homes warn here and on stderr in load_config
     # instead of raising, so repair commands (`csa accounts ...`) stay usable. Derived, not saved.
@@ -717,6 +724,24 @@ def _sandbox_from(data: Any) -> SandboxSettings:
                            claude=ClaudeSandboxSettings(mode, [Path(p) for p in directories], timeout))
 
 
+def _inspect_from(inspect: Any) -> InspectSettings:
+    if inspect is None:
+        return InspectSettings()
+    if not isinstance(inspect, dict) or set(inspect) - {"github_token_file", "toolchain_paths"}:
+        raise ValueError("[inspect] accepts github_token_file and toolchain_paths")
+    token = inspect.get("github_token_file")
+    if token is not None and (not isinstance(token, str) or not token.strip() or "\0" in token):
+        raise ValueError("[inspect] github_token_file must be a file path")
+    token_path = _path(token, Path()) if token else None
+    if token_path is not None and not token_path.is_absolute():
+        raise ValueError("[inspect] github_token_file must be an absolute path")
+    toolchains = inspect.get("toolchain_paths", [])
+    if not isinstance(toolchains, list) or not all(isinstance(p, str) and p and "\0" not in p and Path(p).is_absolute()
+                                                  for p in toolchains):
+        raise ValueError("[inspect] toolchain_paths must be a list of absolute paths")
+    return InspectSettings(token_path, [Path(p) for p in toolchains])
+
+
 def _check_account_homes(runtimes: dict[str, RuntimeConfig], explicit_primaries: set[str]) -> list[str]:
     """Warnings for a folder serving two runtimes: not as two primaries, not as an extra account
     on a primary folder (its own runtime's included), and not as extra accounts under two runtimes.
@@ -783,6 +808,7 @@ def load_config(path: Path | None = None) -> Config:
         max_depth=max(0, int(data.get("max_depth", 1))),
         max_jobs=_opt_int(data.get("max_jobs")),
         sandbox=_sandbox_from(data.get("sandbox")),
+        inspect=_inspect_from(data.get("inspect")),
         reviewers=shared,
         warnings=warnings,
     )
@@ -855,6 +881,13 @@ def dump_config(config: Config) -> str:
         lines += ["", "[sandbox.claude]", f"mode = {_toml_value(claude.mode)}",
                   f"additional_dirs = {_toml_strings(claude.additional_dirs)}",
                   f"timeout_seconds = {claude.timeout_seconds}"]
+    inspect = config.inspect
+    if inspect.github_token_file or inspect.toolchain_paths:
+        lines += ["", "[inspect]"]
+        if inspect.github_token_file:
+            lines.append(f"github_token_file = {_toml_value(str(inspect.github_token_file))}")
+        if inspect.toolchain_paths:
+            lines.append(f"toolchain_paths = {_toml_strings(inspect.toolchain_paths)}")
     if config.reviewers is not None:
         lines += ["", "[review]"] + (["reviewers = []"] if not config.reviewers else [])
         lines += _reviewer_lines("review", config.reviewers)

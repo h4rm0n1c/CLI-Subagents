@@ -111,7 +111,7 @@ def is_auth_env(key: str) -> bool:
 
 # Read-only jobs use dontAsk with an allowlist instead of plan mode: plan mode
 # blocks every MCP call (verified with 2.1.295), including the parent channel.
-PERMISSION_MODES = {"read": "dontAsk", "full": "bypassPermissions"}
+PERMISSION_MODES = {"read": "dontAsk", "inspect": "dontAsk", "full": "bypassPermissions"}
 READ_ONLY_TOOLS = (
     "Read", "Grep", "Glob", "LS", "WebSearch", "WebFetch", "TodoWrite", "Task", "Agent",
     "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git blame:*)",
@@ -658,28 +658,33 @@ class ClaudeRuntime:
         quiet = thinks_aloud(model)
         argv += ["--settings", str(self._job_settings(spec.job_id, setup, warnings, access=spec.access,
                                                       can_delegate=spec.can_delegate, plain_style=quiet,
-                                                      thinking_summaries=not _custom_endpoint(account)))]
-        servers = dict((read_json(Path(setup["mcp_config_path"]), {}) or {}).get("mcpServers") or {}) if setup.get("mcp_config_path") else {}
+                                                      thinking_summaries=not _custom_endpoint(account), spec=spec))]
+        servers = (dict((read_json(Path(setup["mcp_config_path"]), {}) or {}).get("mcpServers") or {})
+                   if setup.get("mcp_config_path") and spec.access != "inspect" else {})
         servers[PARENT_SERVER] = parent_server(spec.job_id)
         job_mcp = jobs_dir() / spec.job_id / "mcp.json"
         write_json(job_mcp, {"mcpServers": servers})
         argv += ["--mcp-config", str(job_mcp)]
-        for directory in setup.get("plugin_dirs") or []:
+        for directory in (setup.get("plugin_dirs") or []) if spec.access != "inspect" else []:
             argv += ["--plugin-dir", directory]
         for directory in spec.add_dirs:
             argv += ["--add-dir", directory]
         nested = spec.depth >= 2
         read_tools = [tool for tool in (READ_ONLY_TOOLS if spec.access == "read" else ()) if not (nested and tool in NATIVE_AGENT_TOOLS)]
         allowed = [f"mcp__{PARENT_SERVER}", *read_tools]
+        if spec.access == "inspect":
+            allowed += ["Read", "Grep", "Glob", "LS", "Bash"]
         disallowed: list[str] = []
-        if spec.can_delegate:
+        if spec.can_delegate and spec.access != "inspect":
             # The depth counter in the environment stops the helpers from going further.
             # Bash(csa:*) goes in the job settings: unquoted in this list, cmd.exe would
             # misread its parentheses when the binary is claude.cmd.
             allowed += SELF_TOOLS.split(",")
         else:
-            disallowed += [SELF_TOOLS, *(NATIVE_AGENT_TOOLS if nested else ())]
-        if spec.access == "read":
+            disallowed += [SELF_TOOLS, *(NATIVE_AGENT_TOOLS if nested or spec.access == "inspect" else ())]
+        if spec.access == "inspect":
+            disallowed += list(READ_DISALLOWED_TOOLS)
+        elif spec.access == "read":
             disallowed += list(READ_DISALLOWED_TOOLS)
         if disallowed:
             argv += ["--disallowedTools", ",".join(disallowed)]
@@ -705,13 +710,13 @@ class ClaudeRuntime:
 
     def _job_settings(self, job_id: str, setup: dict[str, Any], warnings: list[str], *, access: str = "edit",
                       can_delegate: bool = False, plain_style: bool = False,
-                      thinking_summaries: bool = False) -> Path:
+                      thinking_summaries: bool = False, spec: JobSpec | None = None) -> Path:
         """The account's overlay plus inbox delivery and, for read jobs, shell validation.
 
         The hook is added next to the user's own hooks, never in place of them.
         """
 
-        from cli_subagents.hooks import worker_inbox_hook, worker_read_hook  # hooks imports jobs, which imports this module
+        from cli_subagents.hooks import worker_inbox_hook, worker_inspect_hook, worker_read_hook  # hooks imports jobs, which imports this module
 
         settings = read_json(Path(setup["settings_path"]), {}) if setup.get("settings_path") else {}
         settings = dict(settings) if isinstance(settings, dict) else {}
@@ -722,7 +727,33 @@ class ClaudeRuntime:
             settings["hooks"] = hooks
         else:
             warnings.append("settings.json hooks are not in the expected shape; the worker inbox hook was not added")
-        if access == "read":
+        if access == "inspect":
+            if spec is None or not spec.sandbox_backend:
+                raise ValueError("inspect requires a ready bwrap backend")
+            from cli_subagents.config import load_config
+            from cli_subagents.sandbox import policy as sandbox_policy
+            job = jobs_dir() / job_id
+            scratch = job / "inspect-scratch"
+            scratch.mkdir(mode=0o700, exist_ok=True)
+            inspect = load_config().inspect
+            filesystem = sandbox_policy.inspect_policy(str(scratch), [spec.cwd, *spec.add_dirs], dict(os.environ),
+                token_file=str(inspect.github_token_file) if inspect.github_token_file else "",
+                extra_toolchains=[str(path) for path in inspect.toolchain_paths])
+            write_json(job / "inspect-policy.json", {"policy": filesystem.to_dict(), "backend": spec.sandbox_backend,
+                                                       "token_file": filesystem.token_file})
+            hooks = settings.get("hooks", {})
+            if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
+                raise ValueError("cannot install inspect containment hook: settings.json hooks are malformed")
+            if settings.get("disableAllHooks"):
+                raise ValueError("cannot install inspect containment hook: disableAllHooks is enabled")
+            settings["hooks"] = {**hooks, "PreToolUse": [*hooks.get("PreToolUse", []), worker_inspect_hook(job_id)]}
+            settings["disableAllHooks"] = False
+            permissions = settings.get("permissions")
+            permissions = dict(permissions) if isinstance(permissions, dict) else {}
+            permissions.pop("allow", None)
+            permissions["defaultMode"] = "dontAsk"
+            settings["permissions"] = permissions
+        elif access == "read":
             hooks = settings.get("hooks", {})
             if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
                 raise ValueError("cannot install the read-only shell guard: settings.json hooks are not in the expected shape")

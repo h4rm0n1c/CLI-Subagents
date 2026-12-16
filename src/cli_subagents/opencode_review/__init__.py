@@ -188,6 +188,20 @@ def decide(tool_call: dict[str, Any], payload: dict[str, Any], context: dict[str
     because hook.evaluate builds its request from the full context.
     """
 
+    if context.get("access") == "inspect":
+        name = str(tool_call.get("name") or "")
+        if name in rules.COMMAND_TOOLS:
+            return rules.approve("shell commands are contained by the inspect OS sandbox")
+        if name in rules.WRITE_TOOLS:
+            return rules.deny("inspect jobs cannot use host file-edit tools")
+        args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+        for value in rules.path_args(args):
+            raw, resolved = paths.normalize(str(value)), paths.resolve(paths.normalize(str(value)))
+            for secret in context.get("secret_paths") or []:
+                secret_raw, secret_real = paths.normalize(str(secret)), paths.resolve(paths.normalize(str(secret)))
+                if any(paths.inside(a, b) or paths.inside(b, a)
+                       for a in (raw, resolved) for b in (secret_raw, secret_real)):
+                    return rules.deny("inspect host file tools cannot access paths containing credentials or secrets")
     rule_context = {**context, "sandbox": False}
     verdict = rules.decide(tool_call, payload, rule_context)
     if (verdict.action != "review" or tool_call.get("name") != "run_command" or context.get("sandbox") is not True

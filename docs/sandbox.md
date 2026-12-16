@@ -49,6 +49,60 @@ no OS containment for their file reads.
 | Antigravity | Keeps `agy --sandbox` for edit jobs. |
 | Claude Code main session | Opt-in PowerShell command containment; `block-bash` also denies the Bash tool and Monitor commands. csa workers keep their existing behavior. |
 
+## Linux `inspect` access
+
+The `inspect` access level gives a worker unrestricted shell commands with Linux
+bubblewrap enforcing filesystem and process isolation. It is available for
+Claude Code, OpenCode and Codex workers when bwrap user namespaces and a
+user-mode network tool are available. Antigravity, non-Linux systems and
+missing prerequisites fail closed. `csa doctor` reports the bwrap version,
+user-namespace probe and pasta or slirp4netns availability.
+
+Each job gets one private writable scratch directory under its job folder and
+a private `/tmp`. The investigated checkout and `add_dirs` are read-only grants.
+System directories remain read-only; the real home is covered by an empty
+tmpfs, and only the checkout and selected toolchain directories are mounted
+back read-only. Credential paths and secret files inside a grant are masked.
+The read grant is refused if it overlaps a credential root. `/run` is a private
+tmpfs, which hides the user D-Bus and keyring sockets, Docker and Podman
+sockets, and other host services. `/proc` is new for the PID namespace and
+`/dev` is freshly populated. The command environment is cleared and rebuilt
+from `PATH`, locale, terminal and user identity variables. Only an optional
+restricted `GH_TOKEN` from `[inspect] github_token_file` is added.
+
+The global Git config in scratch contains only `safe.directory`; system config,
+credential helpers, URL rewrites and extra HTTP headers are disabled. `GH_CONFIG_DIR`
+is empty. The only optional GitHub credential is `GH_TOKEN`. Shell commands
+always run through the launcher. Claude and OpenCode deny host file-edit tools;
+Codex denies every local tool except its shell and csa's parent channel. Claude
+and OpenCode host file reads remain available after credential and secret path
+checks. Only the csa parent MCP channel is enabled.
+
+Network `none` leaves the new network namespace without egress. `loopback`
+means the namespace's own loopback and never the host's loopback. `egress` uses
+a fresh network namespace attached by pasta with `--no-map-gw`, or slirp4netns
+with host-loopback disabled. If neither can configure the namespace, the
+command is denied. `proxy` is rejected. DNS uses the configured resolver
+through the user-mode network helper.
+
+Codex keeps its native workspace-write sandbox as an outer layer, with only
+the per-job scratch folder writable. A job-scoped PreToolUse hook rewrites
+shell calls to bwrap and denies other local tools. csa gives that launch an
+empty per-job `CODEX_HOME` with only the account auth file linked for the host
+Codex process. The hook bypass flag is limited to this isolated launch; user,
+project and plugin hook sources are not loaded. If a system Codex hook source
+is present, inspect is refused because the trust-bypass flag would apply to it
+too. Codex's auth file remains readable by the host Codex process, but bwrap
+does not mount the account home into shell commands.
+
+The threat model includes malicious shell text trying to read credentials or
+use host sockets, inherited provider tokens, process inspection, host loopback,
+and writes outside scratch. The OS namespace and mounts enforce those limits.
+Host file tools and privileged MCP servers are separate routes, so file tools
+are denied for writes and credential paths and all MCP servers except
+`csa-parent` are removed. Processes with host-level authority, kernel flaws,
+or csa's trusted hook and launcher are outside this boundary.
+
 Windows 11 24H2 build 26100.9278, 25H2 build 26200.9278 and later supported
 releases can run the backend; the capability probe is authoritative. Linux and
 macOS adapters are not enabled yet. MXC has bubblewrap and Seatbelt backends,

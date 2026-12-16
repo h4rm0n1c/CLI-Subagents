@@ -30,7 +30,7 @@ def state(settings: SandboxSettings, backend: str = "mxc") -> tuple[str, str]:
 
 
 def applies(runtime: Any, access: str) -> bool:
-    return bool(getattr(runtime, "sandbox_integration", None)) and access == "edit"
+    return (bool(getattr(runtime, "sandbox_integration", None)) and access == "edit") or access == "inspect"
 
 
 def for_job(settings: SandboxSettings, runtime: Any, access: str, *, backend: str = "mxc") -> BackendInfo | None:
@@ -38,6 +38,13 @@ def for_job(settings: SandboxSettings, runtime: Any, access: str, *, backend: st
 
     if not applies(runtime, access):
         return None
+    if access == "inspect":
+        name = getattr(runtime, "name", "")
+        if name == "antigravity":
+            raise SandboxError("inspect access is not supported for Antigravity workers")
+        if settings.enabled is False:
+            raise SandboxError("inspect requires the Linux bwrap sandbox; it cannot be disabled")
+        backend = "bwrap"
     status, why = state(settings, backend)
     if status == "off":
         return None

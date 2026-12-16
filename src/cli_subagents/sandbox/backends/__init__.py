@@ -23,4 +23,8 @@ def get_backend(name: str) -> Backend:
         from .mxc import MxcBackend
 
         return MxcBackend()
+    if name == "bwrap":
+        from .bwrap import BwrapBackend
+
+        return BwrapBackend()
     raise SandboxError(f"unknown sandbox backend: {name}")

@@ -1,0 +1,190 @@
+"""Focused inspect policy, launcher and hook tests use only temporary fixtures."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cli_subagents.config import _inspect_from, load_config
+from cli_subagents import claude_inspect_hook, codex_inspect_hook
+from cli_subagents.runtimes.base import ACCESS_LEVELS
+from cli_subagents import cli
+from cli_subagents.sandbox.backends import get_backend
+from cli_subagents.sandbox.integrations import opencode
+from cli_subagents.sandbox.launcher import execute
+from cli_subagents.sandbox.model import Command, Network, Policy, PolicyError
+from cli_subagents.sandbox import policy as sandbox_policy
+
+FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
+
+
+class BwrapBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir(mode=0o700)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.secret = self.repo / ".env"
+        self.secret.write_text("dummy-secret", encoding="utf-8")
+        self.fake = self.root / "fake-bwrap"
+        self.fake.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE_BWRAP)!r}, run_name='__main__')\n",
+                             encoding="utf-8")
+        self.fake.chmod(0o755)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_policy_to_argv_and_environment_allowlist(self):
+        token = self.root / "readonly-token"
+        token.write_text("restricted-dummy-token\n", encoding="utf-8")
+        denied = [str(self.secret), str(token)]
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], denied=denied,
+                        inspect=True, token_file=str(token))
+        hostile = {
+            "PATH": "/usr/bin:/bin", "LANG": "C", "SSH_AUTH_SOCK": "/tmp/agent.sock",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/dbus", "AWS_SECRET_ACCESS_KEY": "host-secret",
+            "ANTHROPIC_API_KEY": "host-key", "OPENAI_API_KEY": "host-key", "GH_TOKEN": "host-token",
+            "GITHUB_TOKEN": "host-token", "DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0",
+            "XDG_RUNTIME_DIR": "/run/user/1000", "TERM": "xterm",
+        }
+        command = Command(["/usr/bin/python3", "-I", "-c",
+                          "import os,json;print(json.dumps(dict(os.environ)))"], str(self.repo), hostile,
+                         Network.NONE, 10)
+        record = self.root / "argv.json"
+        env = {**os.environ, "FAKE_BWRAP_RECORD": str(record)}
+        output_path = self.root / "stdout.txt"
+        with patch.dict(os.environ, env), output_path.open("w+b") as stdout, patch("sys.stdout", stdout):
+            code = execute(policy, command, {"name": "bwrap", "command": [str(self.fake)]}, self.scratch)
+        self.assertEqual(code, 0)
+        args = json.loads(record.read_text(encoding="utf-8"))
+        self.assertIn("--unshare-all", args)
+        self.assertIn("--new-session", args)
+        self.assertIn("--die-with-parent", args)
+        self.assertIn("--cap-drop", args)
+        self.assertIn("--clearenv", args)
+        self.assertIn("--tmpfs", args)
+        self.assertIn("--ro-bind", args)
+        self.assertIn(str(self.repo), args)
+        # Fixture file and optional token are masked, even beneath a read grant.
+        pairs = [(args[index + 1], args[index + 2]) for index, item in enumerate(args[:-2])
+                 if item == "--ro-bind"]
+        self.assertIn(("/dev/null", str(self.secret)), pairs)
+        self.assertIn(("/dev/null", str(token)), pairs)
+        inner = json.loads(output_path.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(inner["HOME"], "/tmp/csa-work/home")
+        self.assertEqual(inner["GH_TOKEN"], "restricted-dummy-token")
+        for key in hostile:
+            if key not in {"PATH", "LANG", "TERM", "GH_TOKEN"}:
+                self.assertNotIn(key, inner)
+
+    def test_grant_overlapping_credential_root_is_rejected(self):
+        backend = get_backend("bwrap")
+        policy = Policy([str(self.scratch)], readonly=[str(Path.home())], inspect=True)
+        command = Command(["/bin/sh", "-c", "true"], str(self.scratch), {"PATH": "/bin"}, Network.NONE)
+        with self.assertRaisesRegex(PolicyError, "overlaps a credential path"):
+            backend.prepare(policy, command, [str(self.fake)], self.root / "policy.json")
+
+    def test_fail_closed_missing_tools_platform_and_proxy(self):
+        backend = get_backend("bwrap")
+        with patch("cli_subagents.sandbox.backends.bwrap._program", return_value=None):
+            self.assertEqual(backend.availability(), (False, "bwrap is missing"))
+        with patch("cli_subagents.sandbox.backends.bwrap.sys.platform", "darwin"):
+            self.assertEqual(backend.availability(), (False, "bubblewrap inspect is available on Linux only"))
+        with patch("cli_subagents.sandbox.backends.bwrap._program", side_effect=lambda name: "/usr/bin/bwrap" if name == "bwrap" else None), \
+             patch("cli_subagents.sandbox.backends.bwrap.subprocess.run", return_value=type("R", (), {
+                 "returncode": 0, "stdout": "", "stderr": b""})()):
+            self.assertIn("pasta or slirp4netns is missing", backend.availability()[1])
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
+        command = Command(["/bin/true"], str(self.repo), {"PATH": "/bin"}, Network.PROXY)
+        with self.assertRaisesRegex(PolicyError, "proxy networking is not implemented"):
+            backend.prepare(policy, command, [str(self.fake)], self.root / "policy.json")
+
+    def test_runtime_network_none_cannot_write_outside_scratch(self):
+        if not sys.platform.startswith("linux") or not Path("/usr/bin/bwrap").exists():
+            self.skipTest("Linux bwrap is unavailable")
+        policy = Policy([str(self.scratch)], readonly=[str(self.repo)], inspect=True)
+        outside = self.root / "outside"
+        command = Command(["/bin/sh", "-c", f"touch {outside}; printf ok > /tmp/csa-work/ok"],
+                         str(self.repo), {"PATH": "/usr/bin:/bin"}, Network.NONE, 10)
+        output_path = self.root / "stdout.txt"
+        with output_path.open("w+b") as stdout, patch("sys.stdout", stdout):
+            code = execute(policy, command, {"name": "bwrap", "command": ["/usr/bin/bwrap"]}, self.scratch)
+        self.assertEqual(code, 0)
+        self.assertTrue((self.scratch / "ok").exists())
+        self.assertFalse(outside.exists())
+
+
+class InspectPlumbingTests(unittest.TestCase):
+    def test_access_order_and_config_round_trip(self):
+        self.assertEqual(ACCESS_LEVELS, ("read", "inspect", "edit", "full"))
+        subparsers = next(action for action in cli.build_parser()._actions if isinstance(action, __import__("argparse")._SubParsersAction))
+        access_action = next(action for action in subparsers.choices["run"]._actions if action.dest == "access")
+        self.assertEqual(access_action.choices, ("read", "inspect", "edit", "full"))
+        parsed = _inspect_from({"github_token_file": "/tmp/read-token", "toolchain_paths": ["/opt/tools"]})
+        self.assertEqual(str(parsed.github_token_file), "/tmp/read-token")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.toml"
+            path.write_text('[inspect]\ngithub_token_file = "/tmp/read-token"\n', encoding="utf-8")
+            with patch.dict(os.environ, {"CLI_SUBAGENTS_HOME": str(Path(folder) / "csa")}):
+                config = load_config(path)
+                self.assertEqual(config.inspect.github_token_file, Path("/tmp/read-token"))
+
+    def test_claude_bash_rewrite_and_host_secret_read_denial(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            job = root / "job"
+            job.mkdir()
+            jobs = root / "jobs"
+            jobs.mkdir()
+            token = root / "restricted-token"
+            token.write_text("dummy", encoding="utf-8")
+            (job / "inspect-policy.json").write_text(json.dumps({"token_file": str(token)}), encoding="utf-8")
+            with patch("cli_subagents.config.jobs_dir", return_value=jobs):
+                # Create the job layout the hook resolves by ID.
+                (jobs / "j").mkdir()
+                (jobs / "j" / "inspect-policy.json").write_text(json.dumps({"token_file": str(token)}), encoding="utf-8")
+                with patch("cli_subagents.claude_inspect_hook.request", return_value="/launcher request.json") as request:
+                    result = claude_inspect_hook.handle({"tool_name": "Bash", "tool_input": {"command": "git status"},
+                                                         "cwd": str(root)}, "j")
+                request.assert_called_once()
+                self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["command"], "/launcher request.json")
+                denied = claude_inspect_hook.handle({"tool_name": "Read", "tool_input": {"file_path": str(token)}}, "j")
+                self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
+                denied = claude_inspect_hook.handle({"tool_name": "Read", "tool_input": {"file_path": str(jobs / "j" / "inspect-policy.json")}}, "j")
+                self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
+                self.assertIsNone(claude_inspect_hook.handle({"tool_name": "Read", "tool_input": {"file_path": str(root / "public.txt")}}, "j"))
+                self.assertEqual(claude_inspect_hook.handle({"tool_name": "Monitor", "tool_input": {}}, "j")["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_codex_hook_wraps_bash_and_rejects_other_tools(self):
+        with patch("cli_subagents.codex_inspect_hook.request", return_value="wrapped") as request:
+            result = codex_inspect_hook.handle({"tool_name": "Bash", "tool_input": {"command": "rg TODO"}, "cwd": "/repo"}, "job")
+        request.assert_called_once()
+        self.assertEqual(result["hookSpecificOutput"]["updatedInput"]["command"], "wrapped")
+        self.assertEqual(codex_inspect_hook.handle({"tool_name": "Read", "tool_input": {}}, "job")["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_opencode_inspect_never_invokes_review_chain(self):
+        # Integration policy path and shell preparation are exercised without a reviewer.
+        with tempfile.TemporaryDirectory() as folder:
+            context = Path(folder) / "context.json"
+            scratch = Path(folder) / "scratch"
+            repo = Path(folder) / "repo"
+            scratch.mkdir()
+            repo.mkdir()
+            context.write_text(json.dumps({"version": 1, "workspaces": [str(scratch)], "sandbox": True, "access": "inspect", "command_sandbox": {
+                "backend": "bwrap", "policy": Policy([str(scratch)], readonly=[str(repo)], inspect=True).to_dict(),
+                "command_path": "/usr/bin:/bin"}}), encoding="utf-8")
+            event = {"command": "echo hello", "cwd": str(repo), "timeout": 1000, "env": {"PATH": "/bin"}, "shell": "/bin/sh"}
+            with patch("cli_subagents.opencode_review.run", side_effect=AssertionError("reviewer must not run")):
+                result = opencode.prepare(event, context)
+            self.assertIn("--request", result["command"])
+
+
+if __name__ == "__main__":
+    unittest.main()

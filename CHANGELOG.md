@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added Linux `inspect` access for Claude Code, OpenCode and Codex investigative workers. Shell commands run unrestricted through bwrap with a private writable scratch folder, read-only checkout/toolchain grants, secret and socket isolation, and optional restricted `GH_TOKEN`. Unsupported runtimes and missing namespace/network helpers fail closed. `csa doctor` reports inspect readiness.
+
 ## 0.2.87
 
 - agy's self-update can no longer leave the PC without agy.exe. agy renames agy.exe to `agy.EXE.<time>.old` and then has a background copy of itself (`--bg-updater`) write the new one. csa ends each worker by killing every process it started, so a short agy job cut the updater off between those steps. On 2026-12-12 that left only the `.old` copy, and every Neon, Hydrogen and Opus-via-agy job failed at start until agy was restored by hand. On Windows a finished job now waits for agy's updater (up to 5 minutes) before stopping its processes, and if an update was cut off anyway, csa puts agy.exe back from the newest `.old` copy before the next job. With a fake agy that updates during a 0.5 s job: before, agy.exe was missing after 3 of 3 jobs; after, the update finished in 3 of 3 (the job closed about 1.8 s later), and with the updater still cut off csa restored agy.exe in 3 of 3. Proof: `docs/research/2026-12-13-agy-update-survives/README.md`.

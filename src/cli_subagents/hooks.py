@@ -397,3 +397,11 @@ def worker_read_hook() -> dict[str, Any]:
     entry.update(timeout=15, onFailure="block")
     # Block mutating file tools and check shell commands (including Monitor).
     return {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor", "hooks": [entry]}
+
+
+def worker_inspect_hook(job_id: str) -> dict[str, Any]:
+    """Rewrite Claude inspect Bash calls and reject unwrapped shell/file tools."""
+    script = Path(__file__).resolve().with_name("claude_inspect_hook.py")
+    entry = shell_command([sys.executable, "-I", str(script), job_id])
+    entry.update(timeout=15, onFailure="block")
+    return {"matcher": "*", "hooks": [entry]}

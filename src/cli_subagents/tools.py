@@ -151,7 +151,7 @@ DEFINITIONS = [
                 "access": {
                     "type": "string",
                     "default": "edit",
-                    "description": "read: no edits (read-only tools and commands only). edit: edits with the CLI's own safety checks (auto mode). full: skip all permission checks; only when the user asked for it.",
+                    "description": "read: read-only tools and restricted commands. inspect: unrestricted shell commands contained by Linux bwrap, with network egress and scratch-only writes. edit: edits with the CLI's own safety checks. full: skip permission checks; only when the user asked for it.",
                 },
                 "max_turns": {"type": "integer", "minimum": 1},
                 "timeout_seconds": {"type": "integer", "minimum": 30, "maximum": 21600, "default": 1800},

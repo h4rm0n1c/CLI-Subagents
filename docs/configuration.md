@@ -403,6 +403,16 @@ On supported Windows, each OpenCode shell command runs inside csa's MXC process 
 
 `enabled` is `true` or `false`; leaving it out turns the sandbox on where this Windows supports it and off elsewhere. With `enabled = true` the sandbox is required, and on a system that can't run it the affected jobs fail. A job that should run in the sandbox never runs without it: when MXC is missing or its probe fails, the job ends as `error` and says what to do. `path` must be the full path of `wxc-exec.exe`; csa then doesn't install MXC itself, but `csa setup` and `csa doctor` still check its signature and probe it.
 
+`inspect` is a separate Linux-only access level for Claude Code, OpenCode and Codex workers. It always requires bwrap user namespaces and pasta or slirp4netns, even when the regular `[sandbox] enabled` switch is off. Antigravity, non-Linux hosts and missing sandbox tools fail closed. The investigated `cwd` and `add_dirs` are read-only; writes go to a private per-job scratch folder and `/tmp`. Shell text is unrestricted because every shell call is wrapped by bwrap. Codex keeps its own workspace-write sandbox around the same scratch folder, and its worker hook only enables bwrap shell calls and the csa parent channel.
+
+```toml
+[inspect]
+# github_token_file = "/home/me/.config/csa/readonly-github-token"
+# toolchain_paths = ["/home/me/.local/share/pipx/venvs/csa"]
+```
+
+`github_token_file` is optional and should contain a restricted read-only GitHub token. csa reads it at shell launch and exposes it only as `GH_TOKEN` inside that bwrap command. Without it, `gh` is unauthenticated. The token file is denied to sandboxed and host file tools. `toolchain_paths` adds read-only directories for tools not found in system paths or the defaults (`~/.rustup`, `~/.cargo/bin`, `~/.local/bin`). Keep these paths narrow and free of credentials.
+
 Claude Code main sessions have a separate opt-in mode:
 
 ```toml

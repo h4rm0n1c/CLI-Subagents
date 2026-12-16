@@ -51,6 +51,10 @@ class Policy:
     pinned: list[str] = field(default_factory=list)
     protected_names: list[str] = field(default_factory=list)
     workspace_ids: dict[str, str] = field(default_factory=dict)
+    # Inspect jobs have one private writable scratch root and explicit read grants.
+    # The investigated checkout itself is normally one of those grants.
+    inspect: bool = False
+    token_file: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -60,6 +64,8 @@ class Policy:
         if not isinstance(data, dict) or set(data) - set(cls.__dataclass_fields__):
             raise PolicyError("unknown filesystem policy fields")
         for key, values in data.items():
+            if key in ("inspect", "token_file"):
+                continue
             if key == "workspace_ids":
                 if not isinstance(values, dict) or not all(
                     isinstance(k, str) and k and "\0" not in k and isinstance(v, str) and "\0" not in v
@@ -71,6 +77,10 @@ class Policy:
                 raise PolicyError(f"policy {key} must be a list of paths or names")
         if not data.get("workspaces"):
             raise PolicyError("policy has no writable workspace")
+        if "inspect" in data and not isinstance(data["inspect"], bool):
+            raise PolicyError("policy inspect must be a boolean")
+        if "token_file" in data and (not isinstance(data["token_file"], str) or "\0" in data["token_file"]):
+            raise PolicyError("policy token_file must be a path")
         return cls(**data)
 
 

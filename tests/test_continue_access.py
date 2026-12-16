@@ -558,7 +558,7 @@ class ContinueAccessTests(TempHome):
     def test_mcp_schema_offers_the_switch(self):
         definition = next(item for item in tools.definitions() if item["name"] == "subagent_message")
         properties = definition["inputSchema"]["properties"]
-        self.assertEqual(properties["access"]["enum"], ["read", "edit", "full"])
+        self.assertEqual(properties["access"]["enum"], ["read", "inspect", "edit", "full"])
         self.assertIn("cwd", properties)
         self.assertEqual(properties["add_dirs"]["type"], "array")
         self.assertIn("pauses", definition["description"])
@@ -566,6 +566,7 @@ class ContinueAccessTests(TempHome):
         resume = next(item for item in tools.definitions() if item["name"] == "subagent_resume")
         self.assertIn("account", resume["inputSchema"]["properties"])
         start = next(item for item in tools.definitions() if item["name"] == "subagent_start")
+        self.assertEqual(start["inputSchema"]["properties"]["access"]["enum"], ["read", "inspect", "edit", "full"])
         resume_job = start["inputSchema"]["properties"]["resume_job"]["description"]
         self.assertNotIn("(same account)", resume_job)
         self.assertIn("move to another account", resume_job)

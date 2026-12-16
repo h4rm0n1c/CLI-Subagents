@@ -1,0 +1,31 @@
+"""Test stand-in for bwrap; records argv and models --clearenv/--setenv."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    record = os.environ.get("FAKE_BWRAP_RECORD")
+    if record:
+        Path(record).write_text(json.dumps(argv), encoding="utf-8")
+    if "--" not in argv:
+        return 64
+    split = argv.index("--")
+    setup, command = argv[:split], argv[split + 1:]
+    env = {}
+    index = 0
+    while index < len(setup):
+        if setup[index] == "--setenv" and index + 2 < len(setup):
+            env[setup[index + 1]] = setup[index + 2]
+            index += 3
+        else:
+            index += 1
+    return subprocess.run(command, env=env, check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
