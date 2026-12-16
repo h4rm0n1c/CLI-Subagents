@@ -618,7 +618,7 @@ class ReviewTests(OpenCodeHome):
     def test_gate_blocks_denied_command_and_unknown_shell_writes(self):
         self.assertEqual(self.review("shell", {"command": "rm -rf /"})["decision"], "deny")
         self.assertEqual(self.review("shell", {"command": "python build.py"})["decision"], "deny")
-        self.assertEqual(self.review("shell", {"command": "pwd"})["decision"], "auto_approve")
+        self.assertEqual(self.review("shell", {"command": "git status"})["decision"], "auto_approve")
         self.assertEqual(self.review("shell", {"command": "git status", "workdir": str(self.root)})["decision"], "deny")
 
     def test_shell_searches_cannot_read_what_the_grep_tool_refuses(self):
