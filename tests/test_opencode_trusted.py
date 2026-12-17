@@ -92,11 +92,12 @@ class GateTrustTests(GateBase):
     def test_trusted_searches_allow_head_and_tail_only(self):
         self.write(trusted_search_commands=["rg", "git grep"])
         for line in ("rg -n 'foo$' src | head -20", "git grep -n -P '0x0*1_?0' origin/master -- src | tail -n 5",
-                     "rg -l foo"):
+                     "rg -l foo", "git -C /srv/repo grep -n x origin/master -- src | tail -n 2"):
             with self.subTest(line=line):
                 self.assertEqual(self.shell(line)["decision"], "auto_approve")
         for line in ("rg foo | sh", "rg foo; id", "rg foo > out", 'rg "$(id)"', "rg --pre cat x", "git grep -nOless x",
-                     "git grep --textconv x", "rg foo | xargs rm", "rg foo 2>/dev/null"):
+                     "git grep --textconv x", "rg foo | xargs rm", "git -C /srv/repo -c core.pager=x grep y",
+                     "git -c core.pager=x -C /srv/repo grep y", "git -C /srv/repo grep -O vi y", "rg foo 2>/dev/null"):
             with self.subTest(line=line):
                 self.assertEqual(self.shell(line)["decision"], "deny")
         # Fixed denials still win, and read jobs get nothing.
