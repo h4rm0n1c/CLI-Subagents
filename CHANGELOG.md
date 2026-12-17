@@ -1,10 +1,22 @@
 # Changelog
 
+## 0.2.89
+
+- An OpenCode job that had a web search question cancelled earlier now resumes when it later loses the connection or hits a limit. `opencode run` (2.4.2 and 2.5.1) reports only its first failure, so the cancelled question hid the real error and the job ended. csa now reads the error OpenCode was retrying. If there is none, it resumes the conversation, because a new process reports the real error.
+- Re-judging the recorded jobs (2026-12-10 to 12-16): 3 more of them now resume, 5 stay errors, and no success changes. Proof: `docs/research/2026-12-16-error-resume/README.md`.
+
+## 0.2.88
+
+- OpenCode jobs that lose the connection, time out at the provider or hit a provider server error now resume the same conversation, on the capacity-retry schedule (30, 60 and 120 s). Before, they ended as `error` at once. New `on_limit_for_errors = true` also runs the `on_limit` command first in these cases and after capacity errors (off by default), so a network exit can be switched while the job is stopped anyway; if the command fails, the timed retries follow. The command gets `CSA_LIMIT_KIND` (`usage_limit` or `error`), and each resume is listed in the job's warnings with the original error. A missing model, a failed login or a sandbox problem still ends the job at once.
+- An OpenCode job whose answer was complete is no longer reported as `error` when OpenCode then cancels a question nobody can answer ("Cancelled a request for input this run cannot answer: Web Search"). It ends as `success` with that note in its message.
+- Re-judging 1,595 recorded OpenCode jobs (2026-12-10 to 12-16): of 574 errors, 478 were finished answers and now count as `success`, 89 were connection losses that now resume, and 7 stay errors; all 1,021 successes stay successes. Proof: `docs/research/2026-12-16-error-resume/README.md`.
+
 ## Unreleased
 
 - New `[opencode]` key `trusted_search_commands` (`"rg"`, `"git grep"`): edit jobs may run one such search, optionally piped to `head`/`tail`, without review. Other operators, expansions and the flags that run other programs still go to the reviewer.
 - OpenCode `read` and `edit` jobs can use MCP servers you trust. New `[opencode]` keys `trusted_mcp_servers` (`"server"` or `"server/tool-glob"`), `trusted_commands` (command prefixes edit jobs may run without review, such as `python3`; trusting one grants general code execution under the worker's OS identity) and `trusted_read_paths` form a persistent, user-controlled policy. csa starts trusted servers for these jobs with Code Mode off, so their tools reach the gate as separate `<server>_<tool>` calls, and the gate approves them. Secret-path denials, the Code Mode `execute` denial and the protections for untrusted servers, `inspect` and `full` jobs are unchanged. Before this, `read` and `edit` jobs denied every MCP tool except `csa-parent` (since OpenCode support began in 0.2.17), and OpenCode's default Code Mode put the user's global servers behind `execute`, which the gate always denies.
 - Added Linux `inspect` access for Claude Code, OpenCode and Codex investigative workers. Shell commands run unrestricted through bwrap with a private writable scratch folder, read-only checkout/toolchain grants, secret and socket isolation, and optional restricted `GH_TOKEN`. Unsupported runtimes and missing namespace/network helpers fail closed. `csa doctor` reports inspect readiness.
+
 
 ## 0.2.87
 
