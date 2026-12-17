@@ -179,6 +179,9 @@ def _trusted_search(line: str, context: dict[str, Any]) -> bool:
         else:
             segments[-1].append(token)
     first, filters = segments[0], segments[1:]
+    # `git -C DIR grep ...` is `git grep` run in DIR; no other git option may come before the subcommand.
+    if len(first) >= 4 and first[0] == "git" and first[1] == "-C" and first[3] == "grep":
+        first = ["git"] + first[3:]
     match = next((p for p in trusted if first[:len(p.split())] == p.split()), None)
     if match is None:
         return False
