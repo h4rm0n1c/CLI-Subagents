@@ -148,6 +148,32 @@ def _collect_env_refs(value: Any, found: set[str]) -> None:
             _collect_env_refs(item, found)
 
 
+def trusted_mcp_names(config: RuntimeConfig, access: str) -> set[str]:
+    """Servers named in [opencode] trusted_mcp_servers, for the access levels the policy covers."""
+
+    if access not in ("read", "edit"):
+        return set()
+    return {entry.partition("/")[0] for entry in config.trusted_mcp_servers} - {PARENT_SERVER}
+
+
+def global_mcp_servers(config: RuntimeConfig) -> dict[str, Any]:
+    """MCP server definitions from the user's global OpenCode config (v1 or v2 layout)."""
+
+    found: dict[str, Any] = {}
+    for name in ("opencode.json", "opencode.jsonc"):
+        try:
+            data = _loads_jsonc((config.primary / name).read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        mcp = data.get("mcp") if isinstance(data, dict) else None
+        if isinstance(mcp, dict):
+            # Both layouts can appear in one file: v1 entries beside a v2 `servers` map.
+            found.update({key: value for key, value in mcp.items() if key != "servers" and isinstance(value, dict)})
+            if isinstance(mcp.get("servers"), dict):
+                found.update({key: value for key, value in mcp["servers"].items() if isinstance(value, dict)})
+    return found
+
+
 def referenced_provider_env(config: RuntimeConfig) -> set[str]:
     """Env names the user's OpenCode provider config references as {env:NAME} (RT-29).
 
@@ -821,13 +847,18 @@ class OpenCodeRuntime:
                 **({"sandbox_kind": (spec.sandbox_backend or {}).get("name", "mxc"), "sandbox_network": False, "sandbox_mode": "command",
                     "command_sandbox": command_sandbox, "review_network": "egress"} if spec.sandbox else {}),
                 "workspaces": [spec.cwd, *spec.add_dirs],
-                "read_paths": [*(parent.get("instructions") or []), *(parent.get("skills") or [])] if read_paths is None else read_paths,
+                "read_paths": [*([*(parent.get("instructions") or []), *(parent.get("skills") or [])]
+                                 if read_paths is None else read_paths),
+                               *(config.trusted_read_paths if spec.access in ("read", "edit") else ())],
                 # opencode_review refuses edits to csa's own package (with an editable
                 # install it is the gate's source) but still lets jobs read it.
                 "protected_paths": [str(home())], "write_protected_paths": host_paths,
                 "secret_paths": secret_paths,
                 "agent_home": "", "user_home": str(Path.home()),
-                "trusted_mcp_servers": [PARENT_SERVER], "reviewers": reviewers,
+                "trusted_mcp_servers": [PARENT_SERVER, *(config.trusted_mcp_servers
+                                                         if spec.access in ("read", "edit") else ())],
+                "trusted_commands": list(config.trusted_commands) if spec.access == "edit" else [],
+                "reviewers": reviewers,
                 "review_budget": OPENCODE_REVIEW_BUDGET,
                 "log": str(records / "review.jsonl"), "cache": str(records / "review-cache.json"),
             })
@@ -938,9 +969,13 @@ class OpenCodeRuntime:
         plugin = self._plugin(config, spec, model, variant, warnings, env=env, read_paths=read_paths)
         generated["plugins"] = ([str(plugin)] if spec.access == "inspect"
                                  else [*(generated.get("plugins") or []), str(plugin)])
-        # Guarded jobs don't get the parent's other MCP servers: the gate denies their tools.
-        # Servers from the user's global OpenCode config still start, and are denied the same way.
-        servers = {} if guarded else self._parent_servers(config, spec, warnings)
+        # Guarded jobs get only the parent servers the user trusts ([opencode] trusted_mcp_servers,
+        # read and edit jobs); the gate denies every other MCP tool. Untrusted servers from the
+        # user's global OpenCode config still start, behind Code Mode, and are denied the same way.
+        trusted = trusted_mcp_names(config, spec.access)
+        servers = (self._parent_servers(config, spec, warnings) if not guarded
+                   else {name: entry for name, entry in self._parent_servers(config, spec, warnings).items()
+                         if name in trusted} if trusted else {})
         servers[PARENT_SERVER] = parent_server(spec.job_id)
         translated = mcp_translate.to_opencode(servers)
         warnings.extend(translated.warnings)
@@ -953,6 +988,14 @@ class OpenCodeRuntime:
         for name, entry in translated.servers.items():
             if name == PARENT_SERVER or name not in own:
                 own[name] = entry
+        # A trusted server keeps the user's own OpenCode definition when there is one. Code Mode is
+        # off so its tools are separate `<server>_<tool>` calls the gate can check; `execute` stays denied.
+        native_servers = global_mcp_servers(config) if trusted else {}
+        for name in trusted:
+            if isinstance(native_servers.get(name), dict):
+                own[name] = {**native_servers[name], "codemode": False}
+            elif isinstance(own.get(name), dict):
+                own[name] = {**own[name], "codemode": False}
         parent_entry = dict(own[PARENT_SERVER])
         parent_entry["environment"] = {**(parent_entry.get("environment") or {}),
                                        FORCE_ESCAPE_VARIABLE: "{env:" + FORCE_ESCAPE_VARIABLE + "}"}

@@ -241,6 +241,11 @@ class RuntimeConfig:
     reviewer_model: str | None = None
     reviewer_account: str | None = None
     shared_reviewers: list[ReviewerEntry] | None = None  # [review] reviewers, filled in by load_config
+    # [opencode] only: a persistent, user-controlled trust policy for read and edit jobs
+    # (docs/opencode.md#trusted-mcp-servers-commands-and-folders). Empty keeps the default gate.
+    trusted_mcp_servers: tuple[str, ...] = ()  # "server" or "server/tool-glob"
+    trusted_commands: tuple[str, ...] = ()  # command prefixes edit jobs may run, e.g. "python3" (= code execution as the user)
+    trusted_read_paths: tuple[str, ...] = ()  # folders every read and edit job may read
     sandbox: bool = True  # run edit jobs with agy --sandbox
     # Limits. `plan` and the primary_* keys describe the primary account.
     plan: str | None = None
@@ -637,6 +642,25 @@ def _runtime_from(name: str, data: dict[str, Any]) -> RuntimeConfig:
     auto_continue_max_turns = data.get("auto_continue_max_turns", 20)
     if type(auto_continue_max_turns) is not int or auto_continue_max_turns < 0:
         raise ValueError(f"[{name}] auto_continue_max_turns must be an integer at least 0")
+    trusted: dict[str, tuple[str, ...]] = {}
+    for key in ("trusted_mcp_servers", "trusted_commands", "trusted_read_paths"):
+        value = data.get(key)
+        if value is None:
+            trusted[key] = ()
+            continue
+        if name != "opencode":
+            raise ValueError(f"[{name}] {key} belongs under [opencode] only")
+        if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value):
+            raise ValueError(f"[{name}] {key} must be a list of non-empty strings")
+        items = tuple(dict.fromkeys(item.strip() for item in value))
+        if key == "trusted_mcp_servers" and any(item.partition("/")[0] in ("", "csa-parent") for item in items):
+            raise ValueError(f"[{name}] trusted_mcp_servers entries are \"server\" or \"server/tool-glob\" "
+                             "(csa-parent is always trusted)")
+        if key == "trusted_read_paths":
+            items = tuple(str(Path(item).expanduser()) for item in items)
+            if any(not Path(item).is_absolute() for item in items):
+                raise ValueError(f"[{name}] trusted_read_paths must be absolute folders")
+        trusted[key] = items
     proxy = _opt_command(data.get("proxy"), f"[{name}] proxy")
     on_limit = _opt_command(data.get("on_limit"), f"[{name}] on_limit")
     on_limit_timeout = _checked_int(data.get("on_limit_timeout", 120), f"[{name}] on_limit_timeout", 1)
@@ -672,6 +696,9 @@ def _runtime_from(name: str, data: dict[str, Any]) -> RuntimeConfig:
         reviewer=reviewer,
         reviewer_model=str(data.get("reviewer_model") or "").strip() or None,
         reviewer_account=str(data.get("reviewer_account") or "").strip() or None,
+        trusted_mcp_servers=trusted["trusted_mcp_servers"],
+        trusted_commands=trusted["trusted_commands"],
+        trusted_read_paths=trusted["trusted_read_paths"],
         sandbox=_flag(data.get("sandbox", True), f"[{name}] sandbox"),
         plan=_opt_text(data.get("plan")),
         primary_max_jobs=_opt_int(data.get("primary_max_jobs")),
@@ -949,6 +976,9 @@ def dump_config(config: Config) -> str:
                                    ("reviewer_account", runtime.reviewer_account)):
                     if value:
                         lines.append(f"{key} = {_toml_value(value)}")
+        for key in ("trusted_mcp_servers", "trusted_commands", "trusted_read_paths"):
+            if getattr(runtime, key):
+                lines.append(f"{key} = {_toml_strings(getattr(runtime, key))}")
         if name == "antigravity":
             lines += [f"resume_cache_minutes = {runtime.resume_cache_minutes}",
                       f"opus_resume_cache_minutes = {runtime.opus_resume_cache_minutes}"]

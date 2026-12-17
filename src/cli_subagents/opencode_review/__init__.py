@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import time
@@ -102,6 +103,33 @@ def _refuse_network(value: str, context: dict[str, Any], target: str | None = No
             raise Denied(f"CLI Subagents review: denied, {paths.NETWORK_REASON}.")
 
 
+def _mcp_namespace(server: str) -> str:
+    """The tool-name prefix OpenCode v2 gives a server (it keeps letters, digits, `_` and `-`)."""
+
+    return re.sub(r"[^A-Za-z0-9_-]", "_", server)
+
+
+def _trusted_mcp_server(name: str, context: dict[str, Any]) -> str | None:
+    servers = {str(entry).partition("/")[0] for entry in context.get("trusted_mcp_servers") or []}
+    servers.discard("csa-parent")  # handled by its own rule above
+    for server in sorted(servers, key=len, reverse=True):
+        prefix = _mcp_namespace(server) + "_"
+        if server and name.startswith(prefix) and len(name) > len(prefix):
+            return server
+    return None
+
+
+def _trusted_command(line: str, context: dict[str, Any]) -> bool:
+    """The command starts with a prefix the user trusts ([opencode] trusted_commands)."""
+
+    words = line.strip().split()
+    for prefix in context.get("trusted_commands") or []:
+        wanted = str(prefix).split()
+        if wanted and words[:len(wanted)] == wanted:
+            return True
+    return False
+
+
 def translate(event: dict[str, Any], context: dict[str, Any]) -> list[dict[str, Any]]:
     """Translate v2 tool names/inputs into the gate's existing tool vocabulary.
 
@@ -174,8 +202,15 @@ def translate(event: dict[str, Any], context: dict[str, Any]) -> list[dict[str, 
         return [_call("read_url_content", {"Url": args.get("url"), "Format": args.get("format")})]
     if name == "websearch":
         return [_call("opencode_websearch", args)]
-    # Anything else (MCP tools from the user's global config, tools a later OpenCode adds)
-    # is denied: the shared rules would only check it for secret paths before the reviewer.
+    # MCP servers the user trusts in csa's config ([opencode] trusted_mcp_servers). v2 exposes their
+    # tools as `<server>_<tool>` when the server has Code Mode off, which csa sets for them. The
+    # longest matching server name wins, so `ghidra` never claims `ghidra-mcp-nvdriver_*`.
+    server = _trusted_mcp_server(name, context)
+    if server is not None:
+        return [_call("call_mcp_tool", {"ServerName": server, "ToolName": name[len(_mcp_namespace(server)) + 1:],
+                                         "Arguments": args})]
+    # Anything else (untrusted MCP servers, tools a later OpenCode adds) is denied: the shared
+    # rules would only check it for secret paths before the reviewer.
     raise Denied(f"CLI Subagents review: denied, the gate has no rule for the tool {name or '(unnamed)'}.")
 
 
@@ -208,6 +243,14 @@ def decide(tool_call: dict[str, Any], payload: dict[str, Any], context: dict[str
                     return rules.deny("inspect host file tools cannot access paths containing credentials or secrets")
     rule_context = {**context, "sandbox": False}
     verdict = rules.decide(tool_call, payload, rule_context)
+    # A command the user trusts in csa's config, in an edit job, inside the workspace or a read
+    # path. Denials (secret paths, forbidden commands) still stand; only a pending review is lifted.
+    if (verdict.action == "review" and tool_call.get("name") == "run_command" and context.get("access") == "edit"):
+        args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+        scope = rules.Scope(rule_context, payload)
+        cwd, cwd_secret = scope.check(str(args.get("Cwd") or scope.base))
+        if cwd_secret is None and scope.readable(cwd) and _trusted_command(str(args.get("CommandLine") or ""), context):
+            return rules.approve("a command the user trusts in csa's config")
     if (verdict.action != "review" or tool_call.get("name") != "run_command" or context.get("sandbox") is not True
             or context.get("access") != "edit"):
         return verdict

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- OpenCode `read` and `edit` jobs can use MCP servers you trust. New `[opencode]` keys `trusted_mcp_servers` (`"server"` or `"server/tool-glob"`), `trusted_commands` (command prefixes edit jobs may run without review, such as `python3`; trusting one grants general code execution under the worker's OS identity) and `trusted_read_paths` form a persistent, user-controlled policy. csa starts trusted servers for these jobs with Code Mode off, so their tools reach the gate as separate `<server>_<tool>` calls, and the gate approves them. Secret-path denials, the Code Mode `execute` denial and the protections for untrusted servers, `inspect` and `full` jobs are unchanged. Before this, `read` and `edit` jobs denied every MCP tool except `csa-parent` (since OpenCode support began in 0.2.17), and OpenCode's default Code Mode put the user's global servers behind `execute`, which the gate always denies.
 - Added Linux `inspect` access for Claude Code, OpenCode and Codex investigative workers. Shell commands run unrestricted through bwrap with a private writable scratch folder, read-only checkout/toolchain grants, secret and socket isolation, and optional restricted `GH_TOKEN`. Unsupported runtimes and missing namespace/network helpers fail closed. `csa doctor` reports inspect readiness.
 
 ## 0.2.87
