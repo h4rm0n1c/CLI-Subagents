@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- OpenCode `read` and `edit` jobs can use MCP servers you trust. New `[opencode]` keys `trusted_mcp_servers` (`"server"` or `"server/tool-glob"`), `trusted_commands` (command prefixes edit jobs may run without review, such as `python3`; trusting one grants general code execution under the worker's OS identity) and `trusted_read_paths` form a persistent, user-controlled policy. csa starts trusted servers for these jobs with Code Mode off, so their tools reach the gate as separate `<server>_<tool>` calls, and the gate approves them. Secret-path denials, the Code Mode `execute` denial and the protections for untrusted servers and `full` jobs are unchanged. Before this, `read` and `edit` jobs denied every MCP tool except `csa-parent` (since OpenCode support began in 0.2.17), and OpenCode's default Code Mode put the user's global servers behind `execute`, which the gate always denies.
+
 ## 0.2.89
 
 - An OpenCode job that had a web search question cancelled earlier now resumes when it later loses the connection or hits a limit. `opencode run` (2.4.2 and 2.5.1) reports only its first failure, so the cancelled question hid the real error and the job ended. csa now reads the error OpenCode was retrying. If there is none, it resumes the conversation, because a new process reports the real error.

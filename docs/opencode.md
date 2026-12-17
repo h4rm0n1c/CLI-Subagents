@@ -51,7 +51,7 @@ csa runs `opencode run --format json --standalone`, sends the task on stdin and 
 | `edit` | Adds file edits inside the project and plainly read-only shell commands such as `git status` or `git diff`. Ordinary builds and tests inside the sandbox can pass the fixed rules. Other commands go to the [reviewer](#reviewer). |
 | `full` | Passes `--auto` and omits csa's review gate. Use it only when the user explicitly requests full access. |
 
-In `read` and `edit` jobs the gate always denies Code Mode `execute`, subagents, every MCP server except csa's own `csa-parent` channel, and any tool it has no rule for. Web fetch and web search go to the reviewer. csa doesn't start the parent session's other MCP servers for these jobs. It also turns off OpenCode's project config (`opencode.json` and `.opencode/` in the project and its parent folders), formatters and language servers, because those run project code outside the gate. Writes to `opencode.json`, `opencode.jsonc` and `.opencode/` are always denied, and so are edits to csa's own package. Your global OpenCode config still applies. Turning off project config also stops OpenCode from finding `AGENTS.md` and project skills, so csa lists them itself: every `AGENTS.md` from the working folder up to the repository root (or up to your home folder when the project is inside it), and the `.claude/skills` and `.agents/skills` folders in the working folder and its parents.
+In `read` and `edit` jobs the gate always denies Code Mode `execute`, subagents, every MCP server except csa's own `csa-parent` channel and the servers you trust in csa's config (see [Trusted MCP servers, commands and folders](#trusted-mcp-servers-commands-and-folders)), and any tool it has no rule for. Web fetch and web search go to the reviewer. csa doesn't start the parent session's other MCP servers for these jobs, apart from trusted ones. It also turns off OpenCode's project config (`opencode.json` and `.opencode/` in the project and its parent folders), formatters and language servers, because those run project code outside the gate. Writes to `opencode.json`, `opencode.jsonc` and `.opencode/` are always denied, and so are edits to csa's own package. Your global OpenCode config still applies. Turning off project config also stops OpenCode from finding `AGENTS.md` and project skills, so csa lists them itself: every `AGENTS.md` from the working folder up to the repository root (or up to your home folder when the project is inside it), and the `.claude/skills` and `.agents/skills` folders in the working folder and its parents.
 
 Grep takes one existing file. OpenCode searches a folder after the gate returns and has no per-file authorization step, so folder grep is denied. Use `glob` to find candidate files, then search them individually. In `edit` jobs, shell searches that could reach such files (`grep -r`, `rg` without file names, pipelines into a reader) go to the reviewer. Network and device paths (`\\server\share`, `\\?\`, `\\.\`, `\??\`) outside the job's folders are denied without being opened, because opening one connects to that server from your machine.
 
@@ -133,6 +133,25 @@ The generic [proxy and usage-limit hook](configuration.md#proxy-and-usage-limit-
 
 ## Shared setup and current limits
 
-csa passes the parent's instruction files and skill folders through generated `OPENCODE_CONFIG_CONTENT`, and the parent's MCP servers too for `full` jobs. The `csa-parent` server has `codemode: false`, so `message_parent`, `ask_parent` and `check_parent_messages` stay visible as individual tools. This does not translate the parent's plugins into OpenCode plugins.
+csa passes the parent's instruction files and skill folders through generated `OPENCODE_CONFIG_CONTENT`, the parent's MCP servers too for `full` jobs, and the trusted ones for `read` and `edit` jobs. The `csa-parent` server has `codemode: false`, so `message_parent`, `ask_parent` and `check_parent_messages` stay visible as individual tools. This does not translate the parent's plugins into OpenCode plugins.
 
 This version uses one primary OpenCode profile, supports session follow-ups and retries clear model-capacity, connection and provider server failures with csa's usual retry schedule. It does not support OpenCode v1, separate keyed account folders or OpenCode as a host. Before relying on an installed OpenCode version, check a small personal-project job, a denied tool call, parent messaging and a follow-up session.
+
+## Trusted MCP servers, commands and folders
+
+By default the `read` and `edit` gate denies every MCP tool except `csa-parent`, and any shell command that isn't plainly read-only goes to the reviewer (denied when you have none). For workers you trust, you can relax this permanently in csa's config, without giving them `full` access:
+
+```toml
+[opencode]
+# Every tool of a server, or only tools matching a glob ("server/glob").
+trusted_mcp_servers = ["searxng", "ghidra-mcp-nvdriver", "ghidra-2/list_*"]
+# Command prefixes an edit job may run without review (compared word by word).
+trusted_commands = ["python3"]
+# Folders every read and edit job may read, besides its workspace and add_dirs.
+trusted_read_paths = ["/srv/research"]
+```
+
+- **Servers.** For `read` and `edit` jobs csa starts each trusted server with Code Mode off, so its tools are separate `<server>_<tool>` calls the gate can check. A server's definition comes from your global OpenCode config when it has one, otherwise from the parent session's MCP servers (`share_parent_mcp`). The gate approves the trusted tools and still denies any call whose arguments name a secret path. Code Mode `execute` stays denied, and untrusted servers stay denied as before.
+- **Commands.** In `edit` jobs a command that starts with a trusted prefix is approved instead of going to the reviewer. Fixed denials (secret paths, forbidden commands) still apply. Trusting a program grants general code execution under the worker's OS user identity: a trusted `python3` can read and write anything that user can, start other programs and reach the network, and the gate does not see what the script does. Trust only programs you would let the worker run unattended as you. `read` jobs still run no shell commands.
+- **Folders.** Trusted read paths are added to every `read` and `edit` job's readable folders.
+- `full` jobs are unaffected: they skip the gate.

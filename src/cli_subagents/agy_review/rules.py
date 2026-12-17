@@ -15,6 +15,7 @@ Arguments}, list_dir{DirectoryPath}, grep_search{SearchPath}, find_by_name{Searc
 from __future__ import annotations
 
 from dataclasses import dataclass
+import fnmatch
 import os
 import re
 from typing import Any, Iterable
@@ -105,6 +106,15 @@ class Scope:
         self.sandbox = bool(context.get("sandbox"))
         self.trusted_mcp = {str(item) for item in context.get("trusted_mcp_servers") or []}
         self.base = self.workspaces[0] if self.workspaces else os.getcwd()
+
+    def mcp_trusted(self, server: str, tool: str = "") -> bool:
+        """A server is trusted whole ("server") or for matching tools only ("server/glob")."""
+
+        if server in self.trusted_mcp:
+            return True
+        return bool(tool) and any(
+            entry.partition("/")[0] == server and fnmatch.fnmatchcase(tool, entry.partition("/")[2])
+            for entry in self.trusted_mcp if "/" in entry)
 
     def check(self, value: str, base: str | None = None) -> tuple[str, str | None]:
         """(resolved path, secret reason or None)."""
@@ -210,7 +220,7 @@ def _decide_tool(name: str, args: dict[str, Any], scope: Scope) -> Verdict:
         return review("it sends input to a running command")
     if name == "call_mcp_tool":
         server = str(args.get("ServerName") or "")
-        if server in scope.trusted_mcp:
+        if scope.mcp_trusted(server, str(args.get("ToolName") or "")):
             return approve("the MCP server is trusted for this job")
         return review("it calls a tool from an MCP server that requires review")
     if name == "read_resource":
