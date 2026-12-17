@@ -25,6 +25,8 @@ class ConfigTests(OpenCodeHome):
         self.assertEqual(runtime.trusted_mcp_servers, ("searxng", "ghidra-mcp-nvdriver/list_*"))
         self.assertEqual(runtime.trusted_commands, ("python3",))
         self.assertEqual(runtime.trusted_read_paths, ("/srv/research",))
+        searches = self.load('[opencode]\ntrusted_search_commands = ["rg", "git grep"]\n').runtime("opencode")
+        self.assertEqual(searches.trusted_search_commands, ("rg", "git grep"))
         # csa rewrites its config (accounts, setup); the policy must survive that.
         written = self.root / "rewritten.toml"
         csa_config.save_config(config, written)
@@ -38,6 +40,8 @@ class ConfigTests(OpenCodeHome):
                      '[opencode]\ntrusted_mcp_servers = ["csa-parent"]\n',
                      '[opencode]\ntrusted_mcp_servers = ["/tool"]\n',
                      '[opencode]\ntrusted_commands = [""]\n',
+                     '[opencode]\ntrusted_search_commands = ["grep"]\n',
+                     '[codex]\ntrusted_search_commands = ["rg"]\n',
                      '[opencode]\ntrusted_read_paths = ["relative/folder"]\n'):
             with self.subTest(body=body), self.assertRaises(ValueError):
                 self.load(body)
@@ -83,6 +87,22 @@ class GateTrustTests(GateBase):
         self.assertEqual(self.shell("python3 x.py " + str(self.root / ".ssh" / "id_rsa"))["decision"], "deny")
         self.write(access="read", trusted_commands=["python3"])
         self.assertEqual(self.shell("python3 analyse.py")["decision"], "deny")
+        self.assertEqual(self.calls(), 0)
+
+    def test_trusted_searches_allow_head_and_tail_only(self):
+        self.write(trusted_search_commands=["rg", "git grep"])
+        for line in ("rg -n 'foo$' src | head -20", "git grep -n -P '0x0*1_?0' origin/master -- src | tail -n 5",
+                     "rg -l foo"):
+            with self.subTest(line=line):
+                self.assertEqual(self.shell(line)["decision"], "auto_approve")
+        for line in ("rg foo | sh", "rg foo; id", "rg foo > out", 'rg "$(id)"', "rg --pre cat x", "git grep -nOless x",
+                     "git grep --textconv x", "rg foo | xargs rm", "rg foo 2>/dev/null"):
+            with self.subTest(line=line):
+                self.assertEqual(self.shell(line)["decision"], "deny")
+        # Fixed denials still win, and read jobs get nothing.
+        self.assertEqual(self.shell("rg key " + str(self.root / ".ssh" / "id_rsa"))["decision"], "deny")
+        self.write(access="read", trusted_search_commands=["rg"])
+        self.assertEqual(self.shell("rg foo")["decision"], "deny")
         self.assertEqual(self.calls(), 0)
 
 
