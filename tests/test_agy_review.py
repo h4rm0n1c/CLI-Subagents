@@ -107,6 +107,15 @@ class TempCase(unittest.TestCase):
 
 
 class PathsTests(TempCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # The hard-link tests simulate a shared inode by patching _file_identity; a real hard
+        # link always has a link count of 2 or more, so report that by default here. Tests of
+        # a single-link file override it.
+        patcher = mock.patch.object(paths, "_link_count", return_value=2)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_windows_secret_aliases(self) -> None:
         for spelling in (
             ".env::$DATA", ".env:stream", ".ENV", ".env.", ".env ", ".env. :stream",
@@ -253,6 +262,26 @@ class PathsTests(TempCase):
         verdict = self.decide("write_to_file", {"TargetFile": str(self.ws / "copy.txt"), "CodeContent": "x"})
         self.assertEqual(verdict.action, "approve")
 
+    def test_ordinary_file_is_approved_however_large_the_home_agent_folders(self) -> None:
+        # 2026-12-17: every OpenCode edit was refused with "a home agent folder was too large
+        # to check fully" because ~/.claude holds thousands of files. A file with one link
+        # cannot be another path's inode, so no folder is walked for it.
+        (self.ws / "ordinary.txt").write_text("x", encoding="utf-8")
+        with mock.patch.object(paths, "_file_identity", return_value=(1, 2)), \
+                mock.patch.object(paths, "_link_count", return_value=1):
+            self.assertIsNone(paths.hardlink_review_reason(str(self.ws / "ordinary.txt"), [str(self.ws)],
+                                                           homes=[str(self.ws)]))
+
+    def test_linked_file_with_an_oversized_home_agent_folder_still_needs_review(self) -> None:
+        agents = self.ws / ".claude"
+        agents.mkdir(exist_ok=True)
+        for i in range(300):
+            (agents / ("f%03d" % i)).write_text("x", encoding="utf-8")
+        (self.ws / "ordinary.txt").write_text("x", encoding="utf-8")
+        with mock.patch.object(paths, "_link_count", return_value=2):
+            reason = paths.hardlink_review_reason(str(self.ws / "ordinary.txt"), [], homes=[str(self.ws)])
+        self.assertEqual(reason, "a home agent folder was too large to check fully")
+
     def test_same_content_copy_of_instructions_still_approved(self) -> None:
         # Documented limit: identity is by inode, not content, so a copy is a different file.
         (self.ws / "AGENTS.md").write_text("rules", encoding="utf-8")
@@ -274,7 +303,8 @@ class PathsTests(TempCase):
                 return real_identity(agents)
             return real_identity(str(value))
 
-        with mock.patch.object(paths, "_file_identity", side_effect=fake_identity):
+        with mock.patch.object(paths, "_file_identity", side_effect=fake_identity), \
+                mock.patch.object(paths, "_link_count", return_value=2):
             verdict = self.decide("write_to_file", {"TargetFile": str(self.ws / "notes.md"), "CodeContent": "x"})
         self.assertEqual(verdict.action, "review")
 

@@ -380,6 +380,13 @@ def _file_identity(path: str) -> tuple[int, int] | None:
     return stat.st_dev, stat.st_ino
 
 
+def _link_count(path: str) -> int | None:
+    try:
+        return os.stat(path).st_nlink
+    except (OSError, ValueError):
+        return None
+
+
 def hardlink_review_reason(target: str, workspaces: Iterable[str] = (),
                            gitdirs: Iterable[str] = (), homes: Iterable[str] = ()) -> str | None:
     """GATE-20: why writing `target` should go to the reviewer because it is the same file
@@ -410,6 +417,11 @@ def hardlink_review_reason(target: str, workspaces: Iterable[str] = (),
         return None
     identity = _file_identity(target)
     if identity is None:
+        return None
+    # A file with a single directory entry is no other path's inode, so it cannot be a
+    # protected file under another name. Checking the link count first keeps ordinary writes
+    # from walking (and being refused by the size bound of) large home agent folders.
+    if _link_count(target) == 1:
         return None
     roots = list(dict.fromkeys(
         os.path.normpath(root) for root in workspaces if root and not network_path(root)))
