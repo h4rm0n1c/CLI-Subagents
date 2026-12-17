@@ -763,13 +763,15 @@ class OpenCodeRuntime:
         # generated OPENCODE_CONFIG_CONTENT, which only exists there).
         return {"warnings": [], "conflicts": [], "effective_model": effective_model(config, spec.model)}
 
-    def _permissions(self, spec: JobSpec) -> list[dict[str, str]]:
+    def _permissions(self, spec: JobSpec, trusted_read_paths: tuple[str, ...] = ()) -> list[dict[str, str]]:
         def rule(action: str, effect: str, resource: str = "*") -> dict[str, str]:
             return {"action": action, "resource": resource, "effect": effect}
         if spec.access == "full":
             return []
         rules = [rule("external_directory", "ask")]
-        for folder in (spec.cwd, *spec.add_dirs):
+        # Trusted read paths pass OpenCode's own folder check too; the gate keeps them read-only.
+        extra = trusted_read_paths if spec.access in ("read", "edit") else ()
+        for folder in (spec.cwd, *spec.add_dirs, *extra):
             rules += [rule("external_directory", "allow", Path(folder).resolve().as_posix() + "/*")]
             if spec.access == "inspect":
                 # OpenCode checks the shell's cwd itself as an external
@@ -865,7 +867,7 @@ class OpenCodeRuntime:
         source = opencode_review.plugin_source(python_executable(), Path(opencode_review.__file__).with_name("__main__.py"),
                                                context, steps=spec.max_turns, model=model, variant=variant,
                                                fallback=DEFAULT_MODEL, restricted=RESTRICTED_FREE,
-                                               permissions=self._permissions(spec),
+                                               permissions=self._permissions(spec, config.trusted_read_paths),
                                                # A project or user plugin can't take this id and displace csa's.
                                                plugin_id="cli-subagents.worker." + secrets.token_hex(12),
                 guarded=spec.access in ("read", "edit", "inspect"),

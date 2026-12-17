@@ -120,6 +120,9 @@ class LaunchTrustTests(OpenCodeHome):
                                  ["csa-parent", "searxng", "ghidra-mcp-nvdriver/list_*"])
                 self.assertIn("/srv/research", context["read_paths"])
                 self.assertEqual(context["trusted_commands"], ["python3"] if access == "edit" else [])
+                _data, settings = self.plugin_settings(launch)
+                self.assertIn({"action": "external_directory", "resource": "/srv/research/*", "effect": "allow"},
+                              settings["permissions"])
 
     def test_inspect_and_full_jobs_are_unchanged(self):
         inspect = self.context(self.launch(access="inspect", sandbox=True,
