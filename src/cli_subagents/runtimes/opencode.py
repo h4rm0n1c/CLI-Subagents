@@ -860,6 +860,7 @@ class OpenCodeRuntime:
                 "trusted_mcp_servers": [PARENT_SERVER, *(config.trusted_mcp_servers
                                                          if spec.access in ("read", "edit") else ())],
                 "trusted_commands": list(config.trusted_commands) if spec.access == "edit" else [],
+                "trusted_search_commands": list(config.trusted_search_commands) if spec.access == "edit" else [],
                 "reviewers": reviewers,
                 "review_budget": OPENCODE_REVIEW_BUDGET,
                 "log": str(records / "review.jsonl"), "cache": str(records / "review-cache.json"),

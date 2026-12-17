@@ -148,11 +148,14 @@ By default the `read` and `edit` gate denies every MCP tool except `csa-parent`,
 trusted_mcp_servers = ["searxng", "ghidra-mcp-nvdriver", "ghidra-2/list_*"]
 # Command prefixes an edit job may run without review (compared word by word).
 trusted_commands = ["python3"]
+# Read-only searches an edit job may run without review: "rg" and/or "git grep".
+trusted_search_commands = ["rg", "git grep"]
 # Folders every read and edit job may read, besides its workspace and add_dirs.
 trusted_read_paths = ["/srv/research"]
 ```
 
 - **Servers.** For `read` and `edit` jobs csa starts each trusted server with Code Mode off, so its tools are separate `<server>_<tool>` calls the gate can check. A server's definition comes from your global OpenCode config when it has one, otherwise from the parent session's MCP servers (`share_parent_mcp`). The gate approves the trusted tools and still denies any call whose arguments name a secret path. Code Mode `execute` stays denied, and untrusted servers stay denied as before.
 - **Commands.** In `edit` jobs a command that starts with a trusted prefix is approved instead of going to the reviewer. Fixed denials (secret paths, forbidden commands) still apply. Trusting a program grants general code execution under the worker's OS user identity: a trusted `python3` can read and write anything that user can, start other programs and reach the network, and the gate does not see what the script does. Trust only programs you would let the worker run unattended as you. `read` jobs still run no shell commands.
+- **Searches.** `trusted_search_commands` accepts only `"rg"` and `"git grep"`. In `edit` jobs it approves one such command, optionally piped to `head` or `tail` with numeric options (`rg -n 'x$' src | head -20`). Any other pipe, `;`, `&&`, redirection, subshell, `$` or backtick outside single quotes sends the command to the reviewer as before, as do the flags that make these tools run another program (`rg --pre`, `git grep -O`/`--open-files-in-pager`, `--textconv`, `--ext-grep`, and short bundles containing `O`). Fixed denials (secret paths) still apply. A search reads any file the worker's OS user can read; it is not confined to the job's folders.
 - **Folders.** Trusted read paths are added to every `read` and `edit` job's readable folders.
 - `inspect` and `full` jobs are unaffected: `inspect` keeps its OS sandbox rules, and `full` skips the gate.

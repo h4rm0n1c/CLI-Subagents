@@ -18,6 +18,7 @@ environment. Keys:
     trusted_mcp_servers  MCP servers whose tools need no review: "server" (every tool) or
                           "server/glob" (only tools whose name matches the glob)
     trusted_commands     command prefixes an edit job may run without review (OpenCode gate only)
+    trusted_search_commands  rg / git grep searches (optionally piped to head/tail) an edit job may run (OpenCode only)
     reviewers            the review chain, tried in order: [{"kind": "agy"|"claude"|"codex", "command": [...],
                           "args": [...], "model": ..., "account": ..., "env": {...}, "unset_env": [...],
                           "timeout": 75, "effort": "medium", "work_dir": ...}, ...]; empty = no reviewer
@@ -64,7 +65,7 @@ def validate(data: Any) -> dict[str, Any]:
     if data.get("task") is not None and not isinstance(data.get("task"), str):
         raise ContextError("task must be a string")
     for key in ("read_paths", "protected_paths", "write_protected_paths", "secret_paths", "trusted_mcp_servers",
-                "trusted_commands"):
+                "trusted_commands", "trusted_search_commands"):
         _strings(data.get(key), key)
     reviewer = data.get("reviewer") or {"kind": "off"}
     if "reviewers" in data:

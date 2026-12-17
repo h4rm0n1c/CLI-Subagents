@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import re
 from pathlib import Path
 import secrets
@@ -128,6 +129,71 @@ def _trusted_command(line: str, context: dict[str, Any]) -> bool:
         if wanted and words[:len(wanted)] == wanted:
             return True
     return False
+
+
+# Flags that make a search command run another program.
+_SEARCH_DENIED_FLAGS = {"rg": ("--pre",), "git grep": ("-O", "--open-files-in-pager", "--textconv", "--ext-grep")}
+_FILTER = re.compile(r"(-[nc]|--lines|--bytes)|(-[nc]?\+?\d+|--(lines|bytes)=\+?\d+|\+?\d+)")
+
+
+def _expands(line: str) -> bool:
+    """True when the shell would expand `$` or a backtick in line (anywhere outside single quotes)."""
+    quote = None
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            i += 1
+        elif ch in "$`":
+            return True
+        elif ch == '"':
+            quote = None if quote == '"' else '"'
+        elif ch == "'" and quote is None:
+            quote = "'"
+        i += 1
+    return False
+
+
+def _trusted_search(line: str, context: dict[str, Any]) -> bool:
+    """A read-only search the user trusts ([opencode] trusted_search_commands): one `rg` or `git grep` command,
+    optionally piped to `head`/`tail` with numeric options. No other operator, redirection, substitution or
+    variable expansion, and no flag that makes the search run another program."""
+
+    trusted = context.get("trusted_search_commands") or []
+    if not trusted or "\n" in line or _expands(line):
+        return False
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token == "|":
+            segments.append([])
+        elif token and set(token) <= set("();<>|&"):
+            return False
+        else:
+            segments[-1].append(token)
+    first, filters = segments[0], segments[1:]
+    match = next((p for p in trusted if first[:len(p.split())] == p.split()), None)
+    if match is None:
+        return False
+    for token in first[len(match.split()):]:
+        if token == "--":
+            break
+        if any(token == flag or token.startswith(flag + "=") for flag in _SEARCH_DENIED_FLAGS.get(match, ())):
+            return False
+        # git accepts bundled short options: -nOless is -n -O less.
+        if match == "git grep" and token.startswith("-") and not token.startswith("--") and "O" in token[1:]:
+            return False
+    for seg in filters:
+        if not seg or seg[0] not in ("head", "tail") or not all(_FILTER.fullmatch(arg) for arg in seg[1:]):
+            return False
+    return True
 
 
 def translate(event: dict[str, Any], context: dict[str, Any]) -> list[dict[str, Any]]:
@@ -249,8 +315,11 @@ def decide(tool_call: dict[str, Any], payload: dict[str, Any], context: dict[str
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
         scope = rules.Scope(rule_context, payload)
         cwd, cwd_secret = scope.check(str(args.get("Cwd") or scope.base))
-        if cwd_secret is None and scope.readable(cwd) and _trusted_command(str(args.get("CommandLine") or ""), context):
+        line = str(args.get("CommandLine") or "")
+        if cwd_secret is None and scope.readable(cwd) and _trusted_command(line, context):
             return rules.approve("a command the user trusts in csa's config")
+        if cwd_secret is None and scope.readable(cwd) and _trusted_search(line, context):
+            return rules.approve("a read-only search the user trusts in csa's config")
     if (verdict.action != "review" or tool_call.get("name") != "run_command" or context.get("sandbox") is not True
             or context.get("access") != "edit"):
         return verdict

@@ -94,6 +94,10 @@ def default_primary(runtime: str) -> Path:
     raise ValueError(f"unknown runtime: {runtime}")
 
 
+# Read-only search commands that [opencode] trusted_search_commands may name (see opencode_review).
+SEARCH_COMMANDS = ("rg", "git grep")
+
+
 @dataclass
 class SpendCap:
     amount_usd: float
@@ -245,6 +249,7 @@ class RuntimeConfig:
     # (docs/opencode.md#trusted-mcp-servers-commands-and-folders). Empty keeps the default gate.
     trusted_mcp_servers: tuple[str, ...] = ()  # "server" or "server/tool-glob"
     trusted_commands: tuple[str, ...] = ()  # command prefixes edit jobs may run, e.g. "python3" (= code execution as the user)
+    trusted_search_commands: tuple[str, ...] = ()  # "rg" / "git grep": simple read-only searches, optional | head / | tail
     trusted_read_paths: tuple[str, ...] = ()  # folders every read and edit job may read
     sandbox: bool = True  # run edit jobs with agy --sandbox
     # Limits. `plan` and the primary_* keys describe the primary account.
@@ -643,7 +648,7 @@ def _runtime_from(name: str, data: dict[str, Any]) -> RuntimeConfig:
     if type(auto_continue_max_turns) is not int or auto_continue_max_turns < 0:
         raise ValueError(f"[{name}] auto_continue_max_turns must be an integer at least 0")
     trusted: dict[str, tuple[str, ...]] = {}
-    for key in ("trusted_mcp_servers", "trusted_commands", "trusted_read_paths"):
+    for key in ("trusted_mcp_servers", "trusted_commands", "trusted_search_commands", "trusted_read_paths"):
         value = data.get(key)
         if value is None:
             trusted[key] = ()
@@ -656,6 +661,8 @@ def _runtime_from(name: str, data: dict[str, Any]) -> RuntimeConfig:
         if key == "trusted_mcp_servers" and any(item.partition("/")[0] in ("", "csa-parent") for item in items):
             raise ValueError(f"[{name}] trusted_mcp_servers entries are \"server\" or \"server/tool-glob\" "
                              "(csa-parent is always trusted)")
+        if key == "trusted_search_commands" and any(item not in SEARCH_COMMANDS for item in items):
+            raise ValueError(f"[{name}] trusted_search_commands entries are {', '.join(map(repr, SEARCH_COMMANDS))}")
         if key == "trusted_read_paths":
             items = tuple(str(Path(item).expanduser()) for item in items)
             if any(not Path(item).is_absolute() for item in items):
@@ -698,6 +705,7 @@ def _runtime_from(name: str, data: dict[str, Any]) -> RuntimeConfig:
         reviewer_account=str(data.get("reviewer_account") or "").strip() or None,
         trusted_mcp_servers=trusted["trusted_mcp_servers"],
         trusted_commands=trusted["trusted_commands"],
+        trusted_search_commands=trusted["trusted_search_commands"],
         trusted_read_paths=trusted["trusted_read_paths"],
         sandbox=_flag(data.get("sandbox", True), f"[{name}] sandbox"),
         plan=_opt_text(data.get("plan")),
@@ -976,7 +984,7 @@ def dump_config(config: Config) -> str:
                                    ("reviewer_account", runtime.reviewer_account)):
                     if value:
                         lines.append(f"{key} = {_toml_value(value)}")
-        for key in ("trusted_mcp_servers", "trusted_commands", "trusted_read_paths"):
+        for key in ("trusted_mcp_servers", "trusted_commands", "trusted_search_commands", "trusted_read_paths"):
             if getattr(runtime, key):
                 lines.append(f"{key} = {_toml_strings(getattr(runtime, key))}")
         if name == "antigravity":
