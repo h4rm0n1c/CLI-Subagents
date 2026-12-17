@@ -686,6 +686,14 @@ def cmd_usage(args: argparse.Namespace) -> int:
 def cmd_jobs(args: argparse.Namespace) -> int:
     from cli_subagents import jobs
 
+    if getattr(args, "jobs_action", None) == "reclaim-scratch":
+        from cli_subagents.config import load_config
+
+        entries = jobs.reclaim_inspect_scratch(load_config().inspect_scratch_retention_hours,
+                                               dry_run=args.dry_run)
+        _print(entries)
+        return 0
+
     if getattr(args, "json", False):
         from cli_subagents.peek import job_feed
 
@@ -1002,6 +1010,9 @@ def build_parser(*, full_commands: bool = True) -> argparse.ArgumentParser:
         "pending: list uncollected results at session start. inbox: a worker's follow-ups. "
         "claude-sandbox/start/end: opt-in main-session PowerShell containment.",
     )
+    jobs_actions = jobs_parser.add_subparsers(dest="jobs_action")
+    reclaim = jobs_actions.add_parser("reclaim-scratch", help="Reclaim old inspect scratch trees.")
+    reclaim.add_argument("--dry-run", action="store_true", help="Report without removing files.")
     hook.add_argument("job_id", nargs="?", help="The worker's job (inbox only).")
 
     runner = sub.add_parser("_runner", help=argparse.SUPPRESS)

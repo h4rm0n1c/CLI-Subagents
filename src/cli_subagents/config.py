@@ -347,6 +347,7 @@ class InspectSettings:
 class Config:
     runtimes: dict[str, RuntimeConfig]
     job_retention_days: int = 7
+    inspect_scratch_retention_hours: int = 24
     max_depth: int = 1
     max_jobs: int | None = None  # cap on running jobs across all runtimes
     sandbox: SandboxSettings = field(default_factory=SandboxSettings)
@@ -849,6 +850,7 @@ def load_config(path: Path | None = None) -> Config:
     return Config(
         runtimes=runtimes,
         job_retention_days=max(1, int(data.get("job_retention_days", 7))),
+        inspect_scratch_retention_hours=max(1, int(data.get("inspect_scratch_retention_hours", 24))),
         max_depth=max(0, int(data.get("max_depth", 1))),
         max_jobs=_opt_int(data.get("max_jobs")),
         sandbox=_sandbox_from(data.get("sandbox")),
@@ -910,6 +912,7 @@ def dump_config(config: Config) -> str:
     lines = [
         "# CLI Subagents configuration. See docs/configuration.md.",
         f"job_retention_days = {config.job_retention_days}",
+        f"inspect_scratch_retention_hours = {config.inspect_scratch_retention_hours}",
         f"max_depth = {config.max_depth}",
     ]
     if config.max_jobs:

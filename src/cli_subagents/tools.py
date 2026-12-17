@@ -407,7 +407,9 @@ _startup_thread: threading.Thread | None = None
 
 def _cleanup_old_jobs() -> None:
     try:
-        jobs.clean_old_jobs(load_config().job_retention_days)
+        config = load_config()
+        jobs.clean_old_jobs(config.job_retention_days)
+        jobs.reclaim_inspect_scratch(config.inspect_scratch_retention_hours)
     except Exception:
         pass
 

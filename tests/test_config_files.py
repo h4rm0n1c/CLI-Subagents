@@ -25,6 +25,12 @@ class TempFolder(unittest.TestCase):
 
 
 class ByteOrderMarkTests(TempFolder):
+    def test_inspect_scratch_retention_default_and_minimum(self):
+        self.assertEqual(load_config(self.root / "missing.toml").inspect_scratch_retention_hours, 24)
+        path = self.root / "config.toml"
+        path.write_text("inspect_scratch_retention_hours = 0\n", encoding="utf-8")
+        self.assertEqual(load_config(path).inspect_scratch_retention_hours, 1)
+
     """PowerShell 5.1 (`Set-Content -Encoding utf8`, `Out-File`) saves UTF-8 with a byte order mark."""
 
     def test_config_toml_with_a_byte_order_mark_loads(self):

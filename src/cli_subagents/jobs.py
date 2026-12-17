@@ -1504,3 +1504,66 @@ def clean_old_jobs(days: int) -> int:
             shutil.rmtree(path, ignore_errors=True)
             removed += 1
     return removed
+
+
+def reclaim_inspect_scratch(hours: int, dry_run: bool = False) -> list[dict[str, Any]]:
+    """Remove old terminal-job inspect scratch trees, preserving job records."""
+    hours = max(1, int(hours))
+    folder = jobs_dir()
+    if not folder.is_dir():
+        return []
+    cutoff = time.time() - hours * 3600
+    reclaimed: list[dict[str, Any]] = []
+    for job in folder.iterdir():
+        if job.is_symlink() or not job.is_dir():
+            continue
+        try:
+            status = read_status(job.name)
+        except ValueError:
+            status = {}
+        if status.get("state") in ACTIVE_STATES:
+            continue
+        terminal_time = status.get("finished_at") or status.get("updated_at")
+        try:
+            timestamp = float(terminal_time) if terminal_time else job.stat().st_mtime
+        except (TypeError, ValueError, OSError):
+            timestamp = job.stat().st_mtime
+        if timestamp >= cutoff:
+            continue
+        paths = [job / name for name in ("inspect-scratch", "host-tmp")]
+        if any(path.is_symlink() for path in paths):
+            continue
+        existing = [path for path in paths if path.exists()]
+        if not existing:
+            continue
+        def tree_bytes(path: Path) -> int:
+            if path.is_file():
+                return path.stat().st_size
+            total = 0
+            for root, dirs, files in os.walk(path, followlinks=False):
+                base = Path(root)
+                dirs[:] = [name for name in dirs if not (base / name).is_symlink()]
+                for name in files:
+                    item = base / name
+                    if not item.is_symlink():
+                        try:
+                            total += item.stat().st_size
+                        except OSError:
+                            pass
+            return total
+        byte_count = sum(tree_bytes(path) for path in existing)
+        names = [path.name for path in existing]
+        entry = {"job_id": job.name, "paths": names, "bytes": byte_count}
+        reclaimed.append(entry)
+        if dry_run:
+            continue
+        for path in existing:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        from cli_subagents.fsutil import write_json
+        write_json(job / "scratch-reclaimed.json", {
+            "reclaimed_at": time.time(), "paths": names, "bytes": byte_count,
+        })
+    return reclaimed
