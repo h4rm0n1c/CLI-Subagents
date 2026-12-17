@@ -151,7 +151,7 @@ def _collect_env_refs(value: Any, found: set[str]) -> None:
 def trusted_mcp_names(config: RuntimeConfig, access: str) -> set[str]:
     """Servers named in [opencode] trusted_mcp_servers, for the access levels the policy covers."""
 
-    if access not in ("read", "edit"):
+    if access not in ("read", "edit", "inspect"):
         return set()
     return {entry.partition("/")[0] for entry in config.trusted_mcp_servers} - {PARENT_SERVER}
 
@@ -858,7 +858,7 @@ class OpenCodeRuntime:
                 "secret_paths": secret_paths,
                 "agent_home": "", "user_home": str(Path.home()),
                 "trusted_mcp_servers": [PARENT_SERVER, *(config.trusted_mcp_servers
-                                                         if spec.access in ("read", "edit") else ())],
+                                                         if spec.access in ("read", "edit", "inspect") else ())],
                 "trusted_commands": list(config.trusted_commands) if spec.access == "edit" else [],
                 "trusted_search_commands": list(config.trusted_search_commands) if spec.access == "edit" else [],
                 "reviewers": reviewers,
@@ -993,12 +993,24 @@ class OpenCodeRuntime:
                 own[name] = entry
         # A trusted server keeps the user's own OpenCode definition when there is one. Code Mode is
         # off so its tools are separate `<server>_<tool>` calls the gate can check; `execute` stays denied.
-        native_servers = global_mcp_servers(config) if trusted else {}
+        native_servers = global_mcp_servers(config)
+        # OpenCode also discovers MCP servers from the user's global config even
+        # when the job config is supplied inline. Mirror their definitions into
+        # the inline config so the per-server Code Mode switch takes effect.
+        # Untrusted tools remain inaccessible through the review gate.
+        for name, entry in native_servers.items():
+            own[name] = {**entry, "codemode": False}
         for name in trusted:
             if isinstance(native_servers.get(name), dict):
                 own[name] = {**native_servers[name], "codemode": False}
             elif isinstance(own.get(name), dict):
                 own[name] = {**own[name], "codemode": False}
+        # Code Mode's execute/search surface hides which MCP tools run behind it
+        # from the review gate. Disable it for every server in this worker's
+        # effective config, including global servers and untrusted ones (which
+        # remain denied by the gate), in every access mode.
+        own = {name: ({**entry, "codemode": False} if isinstance(entry, dict) else entry)
+               for name, entry in own.items()}
         parent_entry = dict(own[PARENT_SERVER])
         parent_entry["environment"] = {**(parent_entry.get("environment") or {}),
                                        FORCE_ESCAPE_VARIABLE: "{env:" + FORCE_ESCAPE_VARIABLE + "}"}

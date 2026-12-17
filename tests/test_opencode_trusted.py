@@ -135,7 +135,7 @@ class LaunchTrustTests(OpenCodeHome):
                 self.assertIs(servers["searxng"]["codemode"], False)
                 self.assertEqual(servers["ghidra-mcp-nvdriver"]["url"], "http://127.0.0.1:8087/mcp")
                 self.assertIs(servers["ghidra-mcp-nvdriver"]["codemode"], False)
-                self.assertNotIn("macos7", servers)  # untrusted: left to the global config, behind Code Mode
+                self.assertIs(servers["macos7"]["codemode"], False)  # untrusted calls remain denied by the gate
                 context = self.context(launch)
                 self.assertEqual(context["trusted_mcp_servers"],
                                  ["csa-parent", "searxng", "ghidra-mcp-nvdriver/list_*"])
@@ -145,19 +145,24 @@ class LaunchTrustTests(OpenCodeHome):
                 self.assertIn({"action": "external_directory", "resource": "/srv/research/*", "effect": "allow"},
                               settings["permissions"])
 
-    def test_inspect_and_full_jobs_are_unchanged(self):
-        inspect = self.context(self.launch(access="inspect", sandbox=True,
-                                           sandbox_backend={"name": "bwrap", "command": []}))
-        self.assertEqual(inspect["trusted_mcp_servers"], ["csa-parent"])
+    def test_inspect_gets_configured_read_only_mcp_tools_and_full_disables_code_mode(self):
+        inspect_launch = self.launch(access="inspect", sandbox=True,
+                                     sandbox_backend={"name": "bwrap", "command": []})
+        inspect = self.context(inspect_launch)
+        self.assertEqual(inspect["trusted_mcp_servers"],
+                         ["csa-parent", "searxng", "ghidra-mcp-nvdriver/list_*"])
         self.assertEqual(inspect["trusted_commands"], [])
         self.assertNotIn("/srv/research", inspect["read_paths"])
+        self.assertIs(self.generated(inspect_launch)["mcp"]["servers"]["searxng"]["codemode"], False)
         full = self.generated(self.launch(access="full"))["mcp"]["servers"]
-        self.assertNotIn("searxng", full)
+        self.assertIs(full["searxng"]["codemode"], False)
 
     def test_without_policy_nothing_changes(self):
         self.config = RuntimeConfig(runtime="opencode", primary=self.config.primary)
         launch = self.launch(access="edit")
-        self.assertEqual(sorted(self.generated(launch)["mcp"]["servers"]), ["csa-parent"])
+        servers = self.generated(launch)["mcp"]["servers"]
+        self.assertEqual(sorted(servers), ["csa-parent", "ghidra-mcp-nvdriver", "macos7", "searxng"])
+        self.assertTrue(all(entry["codemode"] is False for entry in servers.values()))
         self.assertEqual(self.context(launch)["trusted_mcp_servers"], ["csa-parent"])
 
 

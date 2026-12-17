@@ -390,6 +390,20 @@ console.log(JSON.stringify(invocation));
                     self.assertIn("csa-parent", data["mcp"]["servers"])
                     self.assertEqual(settings["guarded"], guarded)
 
+    def test_all_access_modes_disable_code_mode_for_every_configured_mcp_server(self):
+        os.environ["OPENCODE_CONFIG_CONTENT"] = json.dumps({
+            "mcp": {"servers": {"global-one": {"type": "remote", "url": "https://example.invalid"},
+                                  "global-two": {"command": ["server"]}}}
+        })
+        for access in ("read", "edit", "inspect", "full"):
+            with self.subTest(access=access):
+                values = ({"sandbox": True, "sandbox_backend": {"name": "bwrap", "command": ["/usr/bin/bwrap"]}}
+                          if access == "inspect" else {})
+                data, _settings = self.plugin_settings(self.launch(access=access, **values))
+                servers = data["mcp"]["servers"]
+                self.assertTrue(servers)
+                self.assertTrue(all(server.get("codemode") is False for server in servers.values()))
+
     def test_plugin_id_is_random_and_not_in_the_environment(self):
         _data, first = self.plugin_settings(launch := self.launch())
         _data, second = self.plugin_settings(self.launch())
