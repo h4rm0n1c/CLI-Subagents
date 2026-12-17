@@ -422,6 +422,10 @@ def _create_job(
         raise ValueError("max_turns must be a positive integer")
     path, directories = _checked_access(access, cwd, add_dirs, depth, parent_job)
     resolved_cwd = path.resolve()
+    if runtime == "codex" and access == "edit":
+        admin_dir = _linked_worktree_admin_dir(resolved_cwd)
+        if admin_dir and admin_dir not in directories:
+            directories.append(admin_dir)
 
     resume_session = None
     resume_account = None
@@ -582,6 +586,8 @@ def _create_job(
         "state": "queued",
         "outcome": None,
         "cwd": spec.cwd,
+        "access": spec.access,
+        "add_dirs": list(spec.add_dirs),
         "account": None,
         "assigned_account": admission.account if admission else account,
         "pool": pool.name if pool else None,
@@ -619,6 +625,36 @@ def _create_job(
         if resume_job:
             record_continuation(resume_job, spec.job_id)
     return status
+
+
+def _linked_worktree_admin_dir(cwd: Path) -> str | None:
+    """Return only this linked worktree's Git admin directory, if cwd is one."""
+
+    git_env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+        git_env.pop(key, None)
+
+    def git_path(option: str) -> Path | None:
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", option],
+                capture_output=True, text=True, timeout=5, check=False, env=git_env,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode != 0 or not result.stdout.strip():
+            return None
+        return Path(result.stdout.strip()).resolve()
+
+    git_dir = git_path("--git-dir")
+    common_dir = git_path("--git-common-dir")
+    if not git_dir or not common_dir or git_dir == common_dir:
+        return None
+    # A linked worktree's admin directory is exactly one child of <common>/worktrees.
+    # This excludes submodules and unusual gitdir indirections.
+    if git_dir.parent != common_dir / "worktrees" or not git_dir.is_dir():
+        return None
+    return str(git_dir)
 
 
 def check_access(access: str, cwd: str, add_dirs: list[str] | None) -> tuple[str, list[str]]:

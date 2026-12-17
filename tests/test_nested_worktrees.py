@@ -190,3 +190,51 @@ class NestedWorktreeTests(base.RobustnessBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CodexWorktreeAdminGrantTests(base.RobustnessBase):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "real-repo"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", str(self.repo)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "config", "user.name", "Test"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "config", "user.email", "test@example.invalid"], check=True)
+        (self.repo / "tracked.txt").write_text("initial\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo), "add", "tracked.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-m", "initial"], check=True, capture_output=True)
+        self.linked = self.root / "linked-repo"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "--detach", str(self.linked)],
+                       check=True, capture_output=True)
+
+    def test_codex_edit_records_only_linked_worktree_admin_dir(self):
+        record = jobs.create_job(runtime="codex", prompt="task", cwd=str(self.linked), access="edit", start=False)
+        spec = jobs.read_json(jobs.job_dir(record["job_id"]) / "spec.json")
+        status = jobs.read_json(jobs.job_dir(record["job_id"]) / "status.json")
+        git_dir = Path(subprocess.check_output(
+            ["git", "-C", str(self.linked), "rev-parse", "--path-format=absolute", "--git-dir"], text=True
+        ).strip()).resolve()
+        self.assertEqual(spec["add_dirs"], [str(git_dir)])
+        self.assertEqual(status["add_dirs"], [str(git_dir)])
+        self.assertEqual(status["access"], "edit")
+        self.assertEqual(git_dir, Path(subprocess.check_output(
+            ["git", "-C", str(self.repo), "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True
+        ).strip()).resolve() / "worktrees" / self.linked.name)
+
+    def test_git_environment_overrides_cannot_grant_another_worktrees_admin_dir(self):
+        linked_admin = Path(subprocess.check_output(
+            ["git", "-C", str(self.linked), "rev-parse", "--path-format=absolute", "--git-dir"], text=True
+        ).strip()).resolve()
+        with patch.dict(os.environ, {"GIT_DIR": str(linked_admin), "GIT_WORK_TREE": str(self.linked),
+                                     "GIT_COMMON_DIR": str(self.repo / ".git")}):
+            self.assertIsNone(jobs._linked_worktree_admin_dir(self.repo))
+
+    def test_main_checkout_and_non_codex_or_read_jobs_get_no_admin_grant(self):
+        for runtime, access, cwd in (("codex", "edit", self.repo), ("codex", "read", self.linked),
+                                     ("claude", "edit", self.linked)):
+            with self.subTest(runtime=runtime, access=access, cwd=cwd):
+                record = jobs.create_job(runtime=runtime, prompt="task", cwd=str(cwd), access=access, start=False)
+                spec = jobs.read_json(jobs.job_dir(record["job_id"]) / "spec.json")
+                status = jobs.read_json(jobs.job_dir(record["job_id"]) / "status.json")
+                self.assertEqual(spec["add_dirs"], [])
+                self.assertEqual(status["add_dirs"], [])
